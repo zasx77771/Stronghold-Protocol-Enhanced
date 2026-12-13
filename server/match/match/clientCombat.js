@@ -40,7 +40,7 @@ export class MatchClientCombat {
     const seq = `${this.battlePrefix}.${this.round}.${++this._battleSeq}`;
     // protocol ids are ≤ 64 chars (shared/protocol.js isId): the field id is informational, the sequence is unique
     const battleId = seq.length + 1 + String(fieldId).length <= 64 ? `${seq}.${fieldId}` : seq;
-    const spec = buildBattleSpec({ ...opts, ...morphBattleOpt(this.rules), battleId, fieldId, kind, content: this.battleContent, boss, cs: this.cs, vs: this.vs });
+    const spec = buildBattleSpec({ ...opts, ...morphBattleOpt(this.rules), battleId, fieldId, kind, content: this.battleContent, boss, cs: this.cs, vs: this.vs, version: this.data.config?.version?.id });
     let total = 0;
     for (const x of spec.spawns) if (x && x.tag !== 'boss' && x.tag !== 'part' && x.countInTotal !== false) total += Math.max(1, Math.floor(Number(x.count) || 1));
     return {
@@ -95,11 +95,16 @@ export class MatchClientCombat {
     return best ? best.playerId : null;
   }
 
-  /** b.start of a field for one recipient (`watch`: not a player of the field). */
+  /**
+   * b.start of a field for one recipient (`watch`: not a player of the field). Whoever is not one of the field's players
+   * — a spectator seat, an eliminated player, a living teammate watching from another field (PR #971) — gets the spec
+   * without the players' funds (_spectatorSpec); everything a battle reads stays, so the replica plays the same battle.
+   */
   _startMsg(f, pid, { watch = false } = {}) {
+    const outsider = this.spectators.has(pid) || !(Array.isArray(f.players) && f.players.includes(pid));
     return {
       t: 'b.start', battleId: f.battleId, fieldId: f.fieldId, kind: f.kind,
-      spec: this.spectators.has(pid) ? this._spectatorSpec(f) : f.spec,
+      spec: outsider ? this._spectatorSpec(f) : f.spec,
       authoritative: !!(!f.done && !f.verifyJob && f.mode === 'client' && f.authority === pid && !watch),
       startAt: f.startAt, serverNow: this.sched.now(), elapsed: Math.round(this._fieldElapsed(f) * 1000) / 1000,
       speed: this.gameSpeed, watch: !!watch, done: !!f.done,

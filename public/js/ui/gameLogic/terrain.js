@@ -61,6 +61,13 @@ const TERRAIN_TIPS = Object.freeze({
       t('但挡住敌人的干员仍会被它攻击到'),
     ],
   },
+  duelGrass: {
+    name: N_('隐匿地块'), tag: N_('特殊地形'),
+    lines: () => [
+      t('其上的双方地面单位获得隐匿，离开地块后解除'),
+      t('敌方单位被阻挡时显形，解除阻挡后立即恢复隐匿'),
+    ],
+  },
   deepsea: {
     name: N_('深水区'), tag: N_('特殊地形'),
     lines: (st) => {
@@ -88,7 +95,7 @@ const TERRAIN_TIPS = Object.freeze({
 });
 
 /** Tile keys that carry a tip of their own although the legend gives them no `special` tag (gates, teleports). */
-const TIP_BY_TILEKEY = Object.freeze({ tile_start: 'start', tile_end: 'end', tile_telin: 'telin', tile_telout: 'telout' });
+const TIP_BY_TILEKEY = Object.freeze({ tile_start: 'start', tile_end: 'end', tile_telin: 'telin', tile_telout: 'telout', tile_duel_grassland: 'duelGrass' });
 /** 深水区's own legend entry is the one tile whose mechanism overrides the level's buildableType (grid.js DEPLOY_REFUSED_TILES). */
 const BUILDABILITY = Object.freeze({ ALL: N_('可部署'), MELEE: N_('仅近战位可部署'), RANGED: N_('仅远程位可部署'), NONE: N_('不可部署') });
 
@@ -129,9 +136,9 @@ export function terrainInfo(stage, row, col) {
 // ---- stage device tips (GitHub #228, PR #229 by @rickylxw: the stage DEVICES, not only the tiles) ---------------------
 
 /** The device roles a tap explains; the rest is invisible (盟约寒风, the 沼泽 / 涨潮 controllers) or not fielded this season. */
-const DEVICE_TIP_ROLES = Object.freeze(['crate', 'turret', 'platform', 'blower']);
+const DEVICE_TIP_ROLES = Object.freeze(['crate', 'turret', 'platform', 'blower', 'cannon']);
 /** Roles the battle spawns as device UNITS (Battle._spawnStageDevices, devices.js spawnTurret): in a battle a tap finds them by unit. */
-const DEVICE_UNIT_ROLES = Object.freeze(['crate', 'turret']);
+const DEVICE_UNIT_ROLES = Object.freeze(['crate', 'turret', 'cannon']);
 const TIP_TAG = N_('场地装置');
 const DIR_NAME = Object.freeze({ UP: N_('上'), DOWN: N_('下'), LEFT: N_('左'), RIGHT: N_('右') });
 
@@ -145,6 +152,14 @@ const round1 = (v) => Math.round(v * 10) / 10;
  * stat grid under the lines (the turret's), `facts` what the tile allows.
  */
 const DEVICE_TIPS = Object.freeze({
+  cannon: {
+    lines: () => [t('向前方发射炮弹造成物理溅射伤害，可以将周围1名重量小于等于{weight}的地面敌人传送至爆炸中心', { weight: 3 })],
+    stats: (st, d) => [
+      { k: t('生命上限'), v: d.stats?.maxHp }, { k: t('攻击'), v: d.stats?.atk },
+      { k: t('防御'), v: d.stats?.def }, { k: t('法术抗性'), v: d.stats?.res },
+    ],
+    facts: () => [t(BUILDABILITY.NONE)],
+  },
   crate: {
     lines: (st, d) => [
       t('挡在地面上的工事：地面敌人会绕开它走；只有无路可走时才会撞上来，把它摧毁后继续前进'),

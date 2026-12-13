@@ -13,7 +13,7 @@ import { SURFACES, SOURCES, surfaceUV, resolveUvTable, cleanSurface, sideRect, t
 import { parseObj, mapMesh } from '../../public/js/render/board3d/obj.js';
 import {
   buildBoard, classifyStage, heightOf, AREAS, areaFor, unionAreas, objToBoard, boxProjectUV, tube, Geom, uvAt, ROWS, COLS,
-  DEVICE_H, RAISED_FOOT,
+  DEVICE_H, RAISED_FOOT, BASIN,
 } from '../../public/js/render/board3d/layout.js';
 import { BoardScene, gatePulse, GATE_TINT, DIR_TURNS, boxData, LIGHTING } from '../../public/js/render/board3d/scene.js';
 import { loadBoardPack, loadThree, resetBoardPack, PACK_IMAGES } from '../../public/js/render/board3d/load.js';
@@ -155,8 +155,15 @@ describe('board geometry (layout.js)', () => {
         }
         assert.ok(tops > 100, `${id} tops`);
         const G = b.grid;
+        // Gates come from the whole grid, not from the drawn tiles (the enemy half's start gate is outside the
+        // current area); a boss field keeps only the gates inside AREAS.boss.
+        const bossField = area === AREAS.boss;
         const expected = [];
-        for (const row of G) for (const t of row) if (t.drawn && (t.glyph === 'S' || t.glyph === 'E')) expected.push(`${t.r},${t.c}`);
+        for (const row of G) for (const t of row) {
+          if (t.glyph !== 'S' && t.glyph !== 'E') continue;
+          if (bossField && !area.some((a) => t.r >= a.r0 && t.r <= a.r1 && t.c >= a.c0 && t.c <= a.c1)) continue;
+          expected.push(`${t.r},${t.c}`);
+        }
         assert.deepEqual(b.gates.map((x) => `${x.r},${x.c}`).sort(), expected.sort(), `${id} gates`);
         const fenced = G.flat().some((t) => t.drawn && t.glyph === 'b');
         assert.equal(b.buckets.pipe.vertexCount > 0, fenced, `${id} railings iff fenced tiles`);
@@ -172,6 +179,18 @@ describe('board geometry (layout.js)', () => {
     // blowers are active devices of act2 m01; inactive crates of act1 m02 are not built
     assert.ok(buildBoard(stages.act2autochess_m01).devices.some((d) => d.kind === 'blower' && d.dir === 'DOWN'));
     assert.ok(!buildBoard(stages.act1autochess_m02).devices.some((d) => d.kind === 'crate'));
+    // gates are collected over the whole grid, so watching one half still shows the other half's start gate;
+    // on a boss field only the arena's own gates survive (the others would sit on top of the arena's own).
+    const inArea = (g, set) => set.some((a) => g.r >= a.r0 && g.r <= a.r1 && g.c >= a.c0 && g.c <= a.c1);
+    let sawOutsideGate = false;
+    for (const id of ACTIVE) {
+      const whole = buildBoard(stages[id], { area: AREAS.all }).gates;
+      const normal = buildBoard(stages[id], { area: AREAS.normal }).gates;
+      assert.deepEqual(normal.map((g) => `${g.r},${g.c}`).sort(), whole.map((g) => `${g.r},${g.c}`).sort(), `${id}: a half shows every gate`);
+      if (normal.some((g) => !inArea(g, AREAS.normal))) sawOutsideGate = true;
+      for (const g of buildBoard(stages[id], { area: AREAS.boss }).gates) assert.ok(inArea(g, AREAS.boss), `${id}: the boss field keeps only its own gates`);
+    }
+    assert.ok(sawOutsideGate, 'some stage has a gate outside the normal area (the case the filter used to drop)');
   });
 
   test('#569: the device slabs (射击台 / 特制水上平台 / 封印的地面) are repeated for an official scene, their sides reaching under its ground; nothing else is', () => {
@@ -189,8 +208,10 @@ describe('board geometry (layout.js)', () => {
         for (let i = 0; i < P.length; i += 3) {
           const d = slabs.find((x) => Math.abs(P[i] - x.c) <= 0.5 && Math.abs(P[i + 1] - x.r) <= 0.5);
           assert.ok(d, `${id}: every raised vertex is on a slab tile`);
-          const h = b.grid[d.r][d.c].h;
-          assert.ok(near(P[i + 2], h + DEVICE_H[d.kind]) || near(P[i + 2], h - RAISED_FOOT), `${id}: a slab top or its foot, z ${P[i + 2]}`);
+          const t = b.grid[d.r][d.c], h = t.h;
+          // a slab in a deep-sea basin ('d') starts at the basin floor, not at the ground
+          const floor = t.glyph === 'd' ? Math.min(h, -BASIN) : h;
+          assert.ok(near(P[i + 2], h + DEVICE_H[d.kind]) || near(P[i + 2], floor - RAISED_FOOT), `${id}: a slab top or its foot, z ${P[i + 2]}`);
         }
       }
     }
@@ -199,6 +220,24 @@ describe('board geometry (layout.js)', () => {
     assert.ok(buildBoard(stages.act1autochess_m03, { area: AREAS.normal }).buckets.raised.vertexCount > 0);
     assert.equal(buildBoard(stages.act1autochess_m05, { area: AREAS.normal }).devices.filter((d) => d.kind === 'waterPlatform').length, 16);
     for (const id of ['act2autochess_m01', 'act2autochess_m02']) assert.equal(buildBoard(stages[id], { area: AREAS.normal }).buckets.raised.vertexCount, 0, id);
+  });
+
+  test('a 特制水上平台 in a deep-sea basin reaches down to the basin floor on the procedural board (no slit over the water)', () => {
+    const b = buildBoard(stages.act1autochess_m05, { area: AREAS.normal });
+    const water = b.devices.filter((d) => d.kind === 'waterPlatform');
+    assert.ok(water.length > 0 && water.every((d) => b.grid[d.r][d.c].glyph === 'd'), 'the platforms stand in basins');
+    for (const d of water) {
+      // the slab's side faces: vertices strictly inside the tile (the basin tile itself spans the full ±½)
+      const P = b.buckets.board.position;
+      let zMin = Infinity, zMax = -Infinity;
+      for (let i = 0; i < P.length; i += 3) {
+        if (Math.abs(P[i] - d.c) < 0.48 && Math.abs(P[i + 1] - d.r) < 0.48 && Math.abs(Math.abs(P[i] - d.c) - 0.47) < 1e-6) {
+          zMin = Math.min(zMin, P[i + 2]); zMax = Math.max(zMax, P[i + 2]);
+        }
+      }
+      assert.ok(near(zMax, DEVICE_H.waterPlatform), `top at the standing height, z ${zMax}`);
+      assert.ok(near(zMin, -BASIN), `sides from the basin floor, z ${zMin}`);
+    }
   });
 
   test('round 40: with the official 射击台 model (platformMesh) the 射击台 get no slab on either board; water platforms and sealed floors keep theirs', () => {
@@ -404,7 +443,9 @@ describe('asset pack loader (fake store)', () => {
     try {
       const pack = await loadBoardPack(store);
       assert.ok(pack && pack.images.D && pack.images.gate, 'images');
-      assert.ok(requested.some((u) => u.includes('%5Bopt%5Dmerged_textures')), 'bracketed names are URL-encoded');
+      // GitHub #725: the worker's key is the manifest's path, so a bracketed name is not encoded on the way
+      assert.ok(requested.includes(manifest.groups['map/fx']['[opt]merged_textures'].path), 'the URL as the manifest gives it');
+      assert.ok(requested.includes(manifest.groups['map/water']['[ucp]TX_water_normal'].path), 'the URL as the manifest gives it');
       assert.ok(pack.meshes.crate && pack.meshes.box && pack.meshes.gate.startUp, 'client model and fallback loaded separately');
       assert.ok(pack.images.crate, 'client crate texture loaded');
       assert.equal(pack.meshes.gate.startUp.material, '[opt]start_end_add');
@@ -424,4 +465,21 @@ describe('asset pack loader (fake store)', () => {
       resetBoardPack();
     }
   });
+});
+
+
+test('missing cannon model retains the cannon atlas top instead of a generic crate', () => {
+  const pack = fakePack();
+  const board = new BoardScene(THREE, pack, { renderer: stubRenderer() });
+  const h = board.createDevice({ cannon: true, top: 'turretTop' });
+  try {
+    assert.equal(h.native, undefined);
+    const mesh = board.dynamic.children.at(-1);
+    const actual = [...mesh.geometry.getAttribute('uv').array.slice(0, 8)];
+    const expected = [...new Float32Array(surfaceUV(pack.uv.mech))];
+    assert.deepEqual(actual, expected);
+  } finally {
+    h.destroy();
+    board.destroy();
+  }
 });

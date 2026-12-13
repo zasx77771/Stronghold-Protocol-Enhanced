@@ -30,13 +30,15 @@ renumbered by first appearance, units are named by board uid or def id), board p
 within a tick (they are counted, not hashed) and wall-clock time. Damage / healing sums are rounded to integers and HP
 to 2 decimals.
 
-`npm test` runs the fast subset (the scenarios marked `"fast": true`: every chess record with its default loadout,
-every stage and every non-leader enemy kind, every bond at its top tier, six fields, seven matches, the five stand-in
-battles of the normal records, the first 自选 battle of the operator kits and of the prototypes — 62 of the 151). `GOLDEN_FULL=1` checks everything.
+`npm test` runs the fast subset: the scenarios marked `"fast": true` in the golden files, selected by `isFast` in
+`tools/golden.mjs`. `GOLDEN_FULL=1` checks everything. Use the listing commands below to inspect the current corpus
+and fast subset.
 
 ## Workflow
 
 ```sh
+node tools/golden.mjs --list                     # list the current corpus without running it
+node tools/golden.mjs --fast --list              # list only the fast subset
 GOLDEN_FULL=1 node --test test/golden.test.js   # the whole corpus (≈ 20 s with 4 worker threads)
 node --test test/golden.test.js                 # the fast subset
 npm run golden                                  # the same comparison from the tool (all families, a short report)
@@ -48,7 +50,10 @@ node tools/golden.mjs --twice                   # determinism: the corpus twice 
   committing it. If a digest moves, the refactor changed behaviour: find out why (the first differing value of `snaps`
   says when two runs parted, in 10-game-second steps) instead of updating the files.
 - **An intended gameplay change** (a fix, new content, a data rebuild): run `npm run golden:update` and commit the
-  changed files together with the change, saying in the commit message which scenarios moved and why.
+  changed files together with the change, saying in the commit message which scenarios moved and why. Until the
+  official versions' M1 started, `test/versions-default-guard.test.js` (G1) also pinned the sha256 of these files and
+  of the default `data/*.json` as the M0 merge check (DESIGN §35.22.2); M1 deleted it (§35.23), so these files and
+  `test/golden.test.js` are the only pin again.
 - **Reviewing the diff:** every scenario is a block of its own and every unit / enemy / round is one line, so a diff
   shows which scenarios moved and which values changed. A change confined to the scenarios that contain the touched
   operator, enemy or rule is expected; a change everywhere (every `rngDraws`, every `snaps`) means something global
@@ -62,3 +67,37 @@ node tools/golden.mjs --twice                   # determinism: the corpus twice 
 The original stand-in / DIY seeds remain as outcome regressions even when they field no such operator. The
 `coop2-NORMAL-1-unowned-roster` scenario supplies no owned NORMAL operators, so stand-in coverage does not depend on
 the bot choosing one of a small set of missing operators. `coop2-NORMAL-5-coverage-diy` covers the DIY path.
+
+Historical versions (0.3.2 M2): pass `--version <official-id>` to use the snapshot in an isolated process/worker.
+The six corpora live under `<versionSlug>/`; root JSON files remain the default. Generate a historical corpus with
+`node tools/golden.mjs --version act1autochess --update --twice`; the second pass reverses scenario order.
+`test/versions-golden.test.js` checks corpus identity, engine errors and representative worker execution.
+
+## Regulation noStack layers (2026-11-26)
+
+Based on dev `3f75ad535` (whose full Node 22 golden CI passed). The correction applies to the regulation
+family: noStack bonds receive no permanent or temporary layers, do not absorb highest-layer grants or affect
+helper layer ranking, and bot acquisition estimates use the same eligible targets. Covenant keeps hidden
+counts and its existing Yu exception.
+
+Every moved match was rerun on untouched dev `3f75ad535`; the original stored digest was reproduced in all ten cases.
+
+All 256 regulation scenarios were computed: 246 unchanged and the following 10 matches updated. The roster,
+bonds, fields and DIY sections remain unchanged; stand-ins change only in `coop2-NORMAL-1-unowned-roster` (see the table). Engine/scheduler errors are zero.
+
+| Match (`act3autochess-v3_1/matches.json`) | Changed digest sections | Cause |
+| --- | --- | --- |
+| `coop2-NORMAL-3` | end, rng, rounds, players | NoStack exclusion changes highest-layer targets, acquisition estimates and downstream bot/play outcomes. |
+| `coop2-HARD-4` | rounds, players | Removal of noStack balances from prep/player records. |
+| `coop3-ABYSS-5` | end, rng, rounds, players | NoStack exclusion changes highest-layer targets, acquisition estimates and downstream bot/play outcomes. |
+| `coop4-FUNNY-6` | rounds, players | Removal of noStack balances from prep/player records. |
+| `coop4-ABYSS-7` | rounds, players | Removal of noStack balances from prep/player records. |
+| `coop2-NORMAL-8-serverrun` | players | Removal of noStack balances from prep/player records. |
+| `coop2-ABYSS-10-boosted` | end, rng, rounds, players | NoStack exclusion changes highest-layer targets, acquisition estimates and downstream bot/play outcomes. |
+| `coop2-NORMAL-1-coverage-standins` | rng, rounds, players | NoStack exclusion changes highest-layer targets, acquisition estimates and downstream bot/play outcomes. |
+| `coop2-NORMAL-5-coverage-diy` | rounds, players | Removal of noStack balances from prep/player records. |
+| `coop2-NORMAL-1-unowned-roster` | end, rng, rounds, players, standIns | NoStack exclusion changes highest-layer targets, acquisition estimates and downstream bot/play outcomes. |
+
+The full default covenant corpus (`act2autochess`, 291 scenarios) also matches unchanged. Actual-data
+regressions for all four covenant versions retain prep gains, permanent/temporary battle gains, settlement,
+pending views, helper totals and bot acquisition estimates.

@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBattle, enemyRec, chessRec, checkInvariants } from '../helpers/battleHarness.js';
+import { applyModuleRange } from '../../server/sim/content/kits/shared/tier4.js';
 
 const dummy = (o = {}) => enemyRec({ key: 'enemy_dummy', hp: 1e7, speed: 0, ...o });
 const DEFS = {
@@ -21,6 +22,7 @@ const DEFS = {
       id: 'test_lat_a', profession: 'SNIPER', bonds: ['lateranoShip'], skill: null, stats: { atk: 1 },
       rangeGrid: Array.from({ length: 11 }, (_, c) => [0, c]).concat(Array.from({ length: 11 }, (_, c) => [-2, c]), Array.from({ length: 11 }, (_, c) => [2, c])),
     }),
+    test_short_a: chessRec({ id: 'test_short_a', profession: 'SNIPER', skill: null, stats: { atk: 1 }, rangeGrid: [[0, 0], [0, 1]] }),
   },
 };
 
@@ -312,7 +314,7 @@ test('余: S3 fire wall adds burn to allied arts damage crossing it and clears c
   assert.ok(blocked.length > 0, 'some enemy bullets cleared');
 });
 
-test('浊心斯卡蒂: heals as a bard, S3 = true damage in her + 海嗣 ranges, 鼓舞 +65 % of her ATK, no death from drain', () => {
+test('浊心斯卡蒂: S3 = true damage in her + 海嗣 ranges, 鼓舞 +65 % of her ATK, the 5 % drain reaches 0', () => {
   const h = battle({
     units: [
       { chessId: 'chess_char_6_04_a', row: 11, col: 4, carryState: { sp: 38 } },
@@ -337,17 +339,47 @@ test('浊心斯卡蒂: heals as a bard, S3 = true damage in her + 海嗣 ranges,
   const e1 = enemyAt(h, 'enemy_dummy'), e2 = enemyAt(h, 'enemy_dummy2');
   assert.ok(tide.some((d) => d.tgt === e1.id) && tide.some((d) => d.tgt === e2.id), 'her range + seaborn range');
   assert.ok(near(tide[0].amount, u.s.atk * u.def.skill.bb.atk_scale, 1e-3));
-  h.runUntil(() => !u.skill.active, 30);
-  assert.ok(u.alive && u.hp >= 1, 'drain is not lethal');
-  const hp0 = g.hp;
-  h.run(2);
-  assert.ok(g.hp > hp0, 'bard heal resumes after the skill');
+  assert.ok(h.runUntil(() => !u.alive, u.def.skill.duration + 2), 'the drain knocks her out by the end of S3');
+  assert.ok(h.b.time > 19 && h.b.time < 22, `gone at the last tick, not early (${h.b.time})`);
+  assert.equal(u.hp, 0);
+  assert.equal(u.removeReason, 'killed');
+  checkInvariants(h.b);
+});
+
+test('浊心斯卡蒂 S3: the drain empties her whatever the offset of the cast from the trait pulse (issue #1030)', () => {
+  // The drain rides a 0.5 s pulse aligned to deployment. Casts that started and ended on a pulse drained 19 times and left
+  // her on 5 %. Shift the cast across one pulse period in 0.05 s steps: every full cast must still drain her to 0.
+  for (let k = 0; k < 20; k++) {
+    const h = battle({
+      units: [{ chessId: 'chess_char_6_04_a', row: 11, col: 4, carryState: { sp: 38 + k * 0.05 } }],
+      enemies: [{ key: 'enemy_dummy', pos: [11, 5] }],
+    });
+    const u = h.unit('chess_char_6_04_a');
+    assert.ok(h.runUntil(() => u.skill.active, 5), `cast ${k}`);
+    assert.ok(h.runUntil(() => !u.alive, u.def.skill.duration + 2), `offset ${k}: the drain knocks her out (hp ${u.hp})`);
+    assert.equal(u.hp, 0, `offset ${k}`);
+    assert.equal(u.removeReason, 'killed', `offset ${k}`);
+  }
+});
+
+test('浊心斯卡蒂 S3: healing that outpaces the 5 % drain keeps her deployed', () => {
+  const h = battle({
+    units: [{ chessId: 'chess_char_6_04_a', row: 11, col: 4, carryState: { sp: 38 } }],
+  });
+  const u = h.unit('chess_char_6_04_a');
+  h.step();
+  assert.ok(h.runUntil(() => u.skill.active, 5));
+  h.b.every(1, () => { if (u.alive) h.b.heal({ source: u, target: u, amount: u.s.maxHp * 0.2 }); });
+  h.run(u.def.skill.duration + 1);
+  assert.ok(u.alive && u.hp > 1, 'still on the field');
+  assert.ok(u.skill && !u.skill.active, 'S3 ended on its own');
   checkInvariants(h.b);
 });
 
 test('浊心斯卡蒂: 海嗣 expires after its duration (25 s) and comes back after its redeploy time', () => {
+  // S2, not the default S3: S3's 流失 now knocks her out, and the re-summon requires her still deployed.
   const h = battle({
-    units: [{ chessId: 'chess_char_6_04_a', row: 11, col: 4 }, { kind: 'token', tokenId: 'token_10017_skadi2_dedant', row: 10, col: 8, ownerUid: 1 }],
+    units: [{ chessId: 'chess_char_6_04_a', skillIndex: 1, row: 11, col: 4 }, { kind: 'token', tokenId: 'token_10017_skadi2_dedant', row: 10, col: 8, ownerUid: 1 }],
     flags: { dpInit: 50 },
   });
   const find = () => h.b.allyUnits.filter((x) => x.defId === 'token_10017_skadi2_dedant' && x.alive);
@@ -589,6 +621,89 @@ test('迷迭香: S2 adds 2 aftershocks per attack, ignores 160 DEF (talent)', ()
   assert.ok(near(atks[0].amount, u.s.atk - (e.s.def - u.def.talents[0].bb.def_penetrate_fixed), 1e-3), 'DEF 500 − 160');
   h.runUntil(() => !u.skill.active, 60);
   assert.equal(u.profile.shockTimes, u.def.traitBb['attack@times'], 'restored after the skill');
+});
+
+test('新约能天使 火力电台 (PRTS 备注, DESIGN §35.28): one target per round, a bombing per success 0.1 s apart, radius 1.3', () => {
+  const h = battle({
+    units: [{ chessId: 'chess_char_6_13_a', row: 10, col: 1 }, { chessId: 'test_lat_a', row: 10, col: 2 }],
+    enemies: [{ key: 'enemy_dummy', pos: [10, 8] }, { key: 'enemy_dummy2', pos: [9, 8.7] }],
+  });
+  const u = h.unit('chess_char_6_13_a'), lat = h.unit('test_lat_a');
+  h.step();
+  const a = enemyAt(h, 'enemy_dummy'), b = enemyAt(h, 'enemy_dummy2');
+  assert.ok(h.b.enemiesInKeys(lat.rangeKeys, u).includes(a) && !h.b.enemiesInKeys(lat.rangeKeys, u).includes(b), 'only the first one in the consumer\'s range');
+  const rng = h.b.rng;
+  h.b.rng = Object.assign(() => 0, rng); // every chance succeeds
+  const t0 = h.b.time;
+  for (let i = 0; i < 3; i++) h.b.emit('ammoUsed', { unit: lat, left: 10 - i, skill: lat.skill }); // one action spends 3 bullets
+  h.run(0.6);
+  h.b.rng = rng;
+  const hits = h.dmg.filter((d) => d.src === u.id && d.tags.includes('airstrike'));
+  const onA = hits.filter((d) => d.tgt === a.id).map((d) => d.t - t0), onB = hits.filter((d) => d.tgt === b.id).map((d) => d.t - t0);
+  assert.equal(onA.length, 3, 'three successes: three bombings of the round');
+  assert.equal(onB.length, 3, 'radius 1.3 reaches the enemy 1.22 tiles away (radius 1 did not)');
+  onA.forEach((t, k) => assert.ok(Math.abs(t - 0.1 * k) < 0.04, `bombing ${k} at +${t.toFixed(3)} s`));
+  assert.ok(near(hits[0].amount, hits[2].amount), 'the round\'s damage computed once');
+  // 「预计算的物理普通伤害」: an ATK buff after the round's first bombing leaves its later bombings at the first amount
+  h.b.rng = Object.assign(() => 0, rng);
+  const t1 = h.b.time;
+  for (let i = 0; i < 3; i++) h.b.emit('ammoUsed', { unit: lat, left: 7 - i, skill: lat.skill });
+  h.b.rng = rng;
+  h.b.addBuff(u, { key: 'test:atk', mods: { atkPct: 1 }, duration: 5 });
+  h.run(0.6);
+  const round2 = h.dmg.filter((d) => d.src === u.id && d.tags.includes('airstrike') && d.tgt === a.id && d.t >= t1 - 1e-9);
+  assert.equal(round2.length, 3);
+  assert.ok(near(round2[1].amount, round2[0].amount) && near(round2[2].amount, round2[0].amount), 'the round keeps the damage it was made with');
+});
+
+test('新约能天使 火力电台: the target among the enemies of the consumer\'s own grid — a permanent 攻击距离 extension does not count', () => {
+  // PRTS 「不受对方的攻击距离增减」: baseRangeKeys carries the permanent extension (talents, modules, bonds), the bombing's
+  // search takes the consumer's grid alone (DESIGN §35.28)
+  const h = battle({
+    units: [{ chessId: 'chess_char_6_13_a', row: 10, col: 1 }, { chessId: 'test_short_a', row: 10, col: 3 }],
+    enemies: [{ key: 'enemy_dummy', pos: [10, 5] }],
+  });
+  const u = h.unit('chess_char_6_13_a'), sh = h.unit('test_short_a');
+  h.step();
+  h.b.addBuff(sh, { key: 'test:range', persist: true, duration: Infinity, mods: { rangeExtend: 1 } });
+  h.step();
+  const d = enemyAt(h, 'enemy_dummy');
+  assert.ok(h.b.enemiesInKeys(sh.baseRangeKeys, u).includes(d), 'the permanent extension reaches the dummy');
+  const rng = h.b.rng;
+  h.b.rng = Object.assign(() => 0, rng);
+  const t0 = h.b.time;
+  h.b.emit('ammoUsed', { unit: sh, left: 4, skill: sh.skill });
+  h.b.rng = rng;
+  h.run(0.3);
+  assert.equal(h.dmg.filter((x) => x.src === u.id && x.tags.includes('airstrike') && x.t >= t0 - 1e-9).length, 0, 'no target in the consumer\'s own grid: no bombing');
+});
+
+test('新约能天使 火力电台: a module that replaces the consumer\'s grid defines its own range', () => {
+  const h = battle({
+    units: [{ chessId: 'chess_char_6_13_a', row: 10, col: 1 }, { chessId: 'test_short_a', row: 10, col: 3 }],
+    enemies: [{ key: 'enemy_dummy', pos: [10, 5] }],
+  });
+  const u = h.unit('chess_char_6_13_a'), sh = h.unit('test_short_a');
+  h.step();
+  const d = enemyAt(h, 'enemy_dummy');
+  assert.ok(!h.b.enemiesInKeys(sh.rangeKeys, u).includes(d), 'outside the original grid');
+  // The production module helper replaces rangeGrid, unlike a rangeExtend buff. No current ammo consumer has such
+  // a module, so the fixture supplies one to exercise that distinction (DESIGN §35.28 review).
+  const grid = [[0, 0], [0, 1], [0, 2]];
+  applyModuleRange(h.b, sh, { raw: {
+    module: { active: true, id: 'test:module' },
+    modules: [{ uniEquipId: 'test:module', talentChanges: [{ rangeGrid: grid }] }],
+  } });
+  assert.deepEqual(sh.rangeGrid, grid);
+  assert.ok(h.b.enemiesInKeys(sh.rangeKeys, u).includes(d), 'inside the module grid');
+  const rng = h.b.rng;
+  h.b.rng = Object.assign(() => 0, rng);
+  const t0 = h.b.time;
+  h.b.emit('ammoUsed', { unit: sh, left: 4, skill: sh.skill });
+  h.b.rng = rng;
+  h.run(0.3);
+  assert.equal(h.dmg.filter((x) => x.src === u.id && x.tgt === d.id && x.tags.includes('airstrike') && x.t >= t0 - 1e-9).length, 1);
+  checkInvariants(h.b);
 });
 
 test('新约能天使: S2 steals 70 ASPD from an ally in range, shields both, 35+5 ammo; 火力电台 heals per ammo', () => {

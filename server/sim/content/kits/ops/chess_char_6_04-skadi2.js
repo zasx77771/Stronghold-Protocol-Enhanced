@@ -1,19 +1,24 @@
 // server/sim/content/kits/ops/chess_char_6_04-skadi2.js — 浊心斯卡蒂 (char_1012_skadi2) kit, tier 6.
 // Conventions of the tier-6 kits: ../shared/tier6.js; kit contract and rules: ../README.md.
 
+import { reserveTransfer } from '../../../attack.js';
+import { installInjuryAura } from '../shared/injury.js';
 import { aggregateMods } from '../../../buffs.js';
-import { applyRedirectCut, redirectShare } from '../../../damage.js';
 import { COLS } from '../../../constants.js';
 import { bardRegen } from '../../../professions.js';
 import { startCountdown } from '../../tokens.js';
 import {
   num, bv, tbb, tdesc, moduleBb, parseN, live, enemiesIn, isTok, onDefaultSkill, selectedSkill, aura,
 } from '../shared/tier6.js';
+import { abyssalOf } from '../shared/tier5.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
-/** 深海猎人 (character_table groupId "abyssal" — checked against the official table; data/chess.json has no group id). */
-const ABYSSAL = new Set(['char_143_ghost', 'char_263_skadi', 'char_474_glady', 'char_4145_ulpia', 'char_1023_ghost2']);
+/**
+ * 深海猎人 (character_table groupId "abyssal" — checked against the official table; data/chess.json has no group id): the
+ * list of the loaded data (../shared/tier5.js abyssalOf), by charId only.
+ */
+export const isAbyssal = (u) => abyssalOf().has(u?.def?.charId);
 
 /**
  * 鼓舞 (ba.inspire "获得额外附加的基础属性加成（同类属性取最高）"): +`val` ATK after the target's own multipliers (flat
@@ -36,7 +41,7 @@ function inspire(battle, target, val, src, stat = 'atk') {
 // 浊心斯卡蒂 chess_char_6_04 (吟游者) — S3 "潮涌，潮枯"; 远古血亲 (海嗣); 捕食习性; module 蜕化的残迹
 
 function skadi2(bb, chess, def) {
-  const t0 = tbb(def, 0), t1 = tbb(def, 1), mod = moduleBb(chess), tb = def?.traitBb || {};
+  const t1 = tbb(def, 1), mod = moduleBb(chess), tb = def?.traitBb || {};
   const isDef = onDefaultSkill(chess), sid = selectedSkill(chess, def);
   const tokId = def?.talents?.[0]?.tokenKey || (chess?.tokens || [])[0] || 'token_10017_skadi2_dedant';
   const auraRatio = num(tb['attack@atk_to_hp_recovery_ratio'], 0.1);
@@ -73,7 +78,23 @@ function skadi2(bb, chess, def) {
     skills,
     skill: {
       kind: 'duration', // effects run in the trait pulse below ("特性变为…")
-      onStart({ battle, unit }) { battle.fx('tide', { x: unit.x, y: unit.y, id: unit.id }); },
+      onStart({ battle, unit }) {
+        unit.mem.tideTicks = 0;
+        battle.fx('tide', { x: unit.x, y: unit.y, id: unit.id });
+      },
+      // The drain rides the trait's 0.5 s pulse, which is aligned to her deployment, not to the cast. When the cast
+      // starts and ends on a pulse, the pulse runs before the cast on the first beat and after its end on the last one,
+      // so a 20 s cast drained 19 times and left her on 5 % (issue #1030, on 0.4.1 after #975). Whatever the alignment,
+      // a cast that runs its full duration drains once per second of it: the missing seconds are drained at the end.
+      onEnd({ battle, unit, reason }) {
+        if (reason !== 'duration' || !live(unit)) return;
+        const loss = unit.s.maxHp * num(bb.hp_ratio);
+        const due = Math.floor((unit.skill?.duration || 0) + 1e-6) - (unit.mem.tideTicks || 0);
+        for (let i = 0; i < due && loss > 0 && live(unit); i++) {
+          unit.mem.tideTicks++;
+          battle.loseHp(unit, loss, { source: unit, silent: true });
+        }
+      },
     },
     trait: {
       install(battle, unit) { // replaces the bard aura: 生命回复速度 normally, tide (true damage + 鼓舞 + self drain) during S3
@@ -91,6 +112,13 @@ function skadi2(bb, chess, def) {
           const sk = unit.skill;
           const on = !!(sk && sk.active);
           if (on && isDef) {
+            // 特性变为: the tide replaces the 吟游者 regen at once. The last trait:bard buff would otherwise
+            // keep ticking for its 0.75 s refresh and leave a sliver of HP at the end of S3 (issue #975).
+            const regenKey = `trait:bard:${unit.id}`;
+            for (const a of battle.allyUnits) {
+              const b = a.findBuff(regenKey);
+              if (b) battle.removeBuff(a, b);
+            }
             const val = unit.s.atk * num(bb.atk);
             for (const a of allies) if (a !== unit) inspire(battle, a, val, unit);
             if (n % 2 === 0) {
@@ -98,8 +126,11 @@ function skadi2(bb, chess, def) {
               if (dmg > 0) for (const src of [unit, ...toks]) for (const e of enemiesIn(battle, src)) {
                 battle.dealDamage(unit, e, { amount: dmg, type: 'true', isSkill: true, tags: ['skill', 'tide'] });
               }
+              // 流失 hp_ratio of max HP each second (skill text / blackboard). It is ordinary 流失: the tick that
+              // reaches 0 knocks her out (loseHp → kill). A 1 HP floor left her deployed after S3 (issue #975).
               const loss = unit.s.maxHp * num(bb.hp_ratio);
-              if (loss > 0) { if (unit.hp - loss >= 1) battle.loseHp(unit, loss, { source: unit, silent: true }); else unit.hp = Math.min(unit.hp, 1); }
+              unit.mem.tideTicks = (unit.mem.tideTicks || 0) + 1;
+              if (loss > 0) battle.loseHp(unit, loss, { source: unit, silent: true });
             }
             return;
           }
@@ -114,36 +145,38 @@ function skadi2(bb, chess, def) {
       },
     },
     install(battle, unit) {
-      // S1: "攻击范围内我方所有单位受到伤害的50%直接转移给浊心斯卡蒂承担（同类效果取最高）" — the ally takes (1 − share),
-      // she takes the transferred part as true damage from the same attacker
+      // PRTS S1: -2000, after barriers; the transferred share is HP loss, not a second damage instance.
       if (sid === 'skchr_skadi2_1') {
         const share = clamp(num(bb.damage_resistance), 0, 1);
-        const TAG = `skadi2:transfer:${unit.id}`;
-        battle.on('hit', (ctx) => {
-          const t = ctx.target, d = ctx.dmg;
-          if (!(share > 0) || !t || t === unit || t.side !== 'ally' || t.kind === 'device' || !live(unit) || !unit.skill?.active) return;
-          if (d.type === 'element' || d.type === 'elemental' || d.skadiShare || d.tags?.includes('transfer') || !inCover(battle, unit, t)) return;
-          d.skadiShare = { share, tag: TAG }; // 同类效果取最高: one transfer per damage instance
-          applyRedirectCut(d, share); // her share of the pre-redirect hit; the victim keeps the rest
-        }, { owner: unit, priority: -20 });
-        battle.on('damaged', (ctx) => {
-          const x = ctx.dmg?.skadiShare;
-          if (!x || x.tag !== TAG || !(ctx.amount > 0) || !live(unit)) return;
-          // Keep the earlier 坚守 redirect's marker. Rebuilding damage without it lets the same two effects bounce
-          // the hit forever; each existing sharing effect still gets its first application along this path.
-          battle.dealDamage(ctx.source, unit, { amount: redirectShare(ctx.amount, x.share, ctx.dmg.redirectCuts), type: 'true', canDodge: false,
-            tags: ['transfer', ...(ctx.dmg.tags?.includes('bond:stead:share') ? ['bond:stead:share'] : [])] });
-        }, { owner: unit });
+        unit.mem.skadiTransferShare = share;
+        battle.on('hpDamage', (ctx) => {
+          const t = ctx.target;
+          if (!(share > 0) || !(ctx.amount > 0) || !t || t === unit || t.side !== 'ally' || t.kind === 'device'
+            || ctx.dmg.tags?.includes('transfer') || !live(unit) || !unit.skill?.active || !inCover(battle, unit, t)) return;
+          // 同类效果取最高: choose the strongest covering S1; equal values use stable unit order.
+          if (battle.allyUnits.some((u) => u !== unit && u !== t && live(u) && u.skill?.active
+            && (u.mem.skadiTransferShare > share || (u.mem.skadiTransferShare === share && u.id < unit.id))
+            && inCover(battle, u, t))) return;
+          if (ctx.skadiTransferred) return;
+          ctx.skadiTransferred = true;
+          const moved = reserveTransfer(ctx, share, 'transfer', (amount, tags) => {
+            battle.dealHPLose({ source: ctx.source, credit: ctx.credit, target: unit, amount,
+              type: 'true', origin: ctx.dmg, tags });
+          });
+          // cosmetic fx (round 86): both ON_TAKE_DAMAGE hits of skadi2_s_1[protect], on the ally. No HP change.
+          if (moved > 0) battle.fx('skadiWard', { x: t.x, y: t.y, id: unit.id, target: t.id, skill: 'skadi2:transfer' });
+        }, { owner: unit, priority: -2000 });
       }
-      // module 新生代: "自身技能期间，攻击范围内的友军获得30点物理与法术伤害减免" (flat reduction per hit)
+      // PRTS 伤害减免: per-type strongest flat reduction, at the aura buff's acquisition position.
       const flat = -num(mod.damage_resistance);
       if (flat > 0) {
-        battle.on('hit', (ctx) => {
-          const t = ctx.target, d = ctx.dmg;
-          if (!t || t.side !== 'ally' || t.kind === 'device' || !live(unit) || !unit.skill?.active || !inCover(battle, unit, t)) return;
-          if (d.type === 'phys') d.defIgnoreFlat -= flat; // +flat effective DEF ⇒ −flat damage (above the 5 % floor)
-          else if (d.type === 'arts') d.amount = Math.max(0, d.amount - flat / Math.max(0.05, 1 - (t.s.res ?? 0) / 100));
-        }, { owner: unit, priority: -10 });
+        installInjuryAura(battle, unit, {
+          key: `skadi2:reduction:${unit.id}`,
+          covers: target => target.side === 'ally' && target.kind !== 'device' && live(target)
+            && live(unit) && unit.skill?.active && inCover(battle, unit, target),
+          // one name for every 浊心斯卡蒂's aura: two of them covering a unit keep only the stronger (PRTS 伤害减免)
+          effect: { damageReduction: { phys: flat, arts: flat }, reductionGroup: 'skadi2:reduction' },
+        });
       }
     },
     talents: [
@@ -178,7 +211,7 @@ function skadi2(bb, chess, def) {
         aura(battle, unit, 0.5, () => {
           const toks = seaborns(battle, unit);
           const ops = covered(battle, unit, toks).filter((a) => a !== unit && a.kind === 'op');
-          const val = ops.some((a) => ABYSSAL.has(a.def?.charId)) ? a2 : ops.length ? a1 : 0;
+          const val = ops.some(isAbyssal) ? a2 : ops.length ? a1 : 0;
           const own = battle.alliesInGrid(unit).filter((a) => a !== unit && a.kind === 'op').length;
           const total = val + (own >= mCnt ? mAtk : 0);
           const dPct = ops.length ? d1 : 0;

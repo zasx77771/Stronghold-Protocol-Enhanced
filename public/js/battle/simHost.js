@@ -16,7 +16,7 @@ export class InPageSimHost {
   }
   start(spec, opts = {}) {
     this.spec = spec;
-    this.battle = this.sim.spec.createBattleFromSpec(spec, this.sim.ds, opts);
+    this.battle = this.sim.spec.createBattleFromSpec(spec, this.sim.ds, { resourceNumbers: true, ...opts });
     this.meter = this.sim.spec.attachLpMeter(this.battle);
     return this;
   }
@@ -33,6 +33,10 @@ export class InPageSimHost {
     }
     // Lazy reads keep the vanilla runner's snapshot/event timing unchanged.
     return { get snap() { return b.snapshot(); }, get ev() { return b.drainEvents() || []; }, state: b, ticks, slices };
+  }
+  // Battle-local snapshot includes non-settling boss/unite layers too.
+  tempLayersSnapshot() {
+    return this.battle?.tempLayersSnapshot() || {};
   }
   progress() { return this.sim.spec.battleProgress(this.battle); }
   uniteLeft() { return this.sim.spec.uniteLeft(this.battle); }
@@ -117,15 +121,35 @@ export class WorkerSimHost {
     this.meter = packet.meter;
     return packet;
   }
-  async start(spec) { this.spec = spec; this.accept(await this.rpc('start', [spec])); return this; }
+  async start(spec) {
+    this.spec = spec;
+    // A reused worker still has the previous battle's events and stat RPCs. Drop them after `start` returns so a
+    // step that was already in flight cannot append onto the new battle, and ignore stat replies from the old one.
+    this.statsGeneration = (this.statsGeneration || 0) + 1;
+    this.statsPending.clear();
+    const packet = await this.rpc('start', [spec]);
+    this.events.length = 0;
+    this.statsCache.clear();
+    this.accept(packet);
+    return this;
+  }
   async step(n, opts) { return this.accept(await this.rpc('step', [n, opts])); }
+  tempLayersSnapshot() {
+    if (this.stopped) return {};
+    return Object.fromEntries(Object.entries(this.packet?.tempLayersSnapshot || {}).map(([pid, own]) => [pid, { ...own }]));
+  }
   progress() { return this.packet.progress; }
   uniteLeft() { return this.packet.left; }
   compactResult() { return this.packet.result; }
   unitStats(id) {
     if (!this.stopped && !this.statsPending.has(id)) {
       this.statsPending.add(id);
-      this.rpc('unitStats', [id]).then(v => this.statsCache.set(id, v), () => {}).finally(() => this.statsPending.delete(id));
+      const generation = this.statsGeneration || 0;
+      this.rpc('unitStats', [id]).then(v => {
+        if (generation === (this.statsGeneration || 0)) this.statsCache.set(id, v);
+      }, () => {}).finally(() => {
+        if (generation === (this.statsGeneration || 0)) this.statsPending.delete(id);
+      });
     }
     return this.statsCache.get(id) || null;
   }

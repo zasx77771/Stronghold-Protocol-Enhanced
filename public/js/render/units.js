@@ -25,7 +25,9 @@
 // (research 09 §1.2, DESIGN §3: UP|RIGHT|DOWN|LEFT, chosen with the direction wheel; UnitInfo / piece `dir`, else
 // the legacy `facing` ±1): the Back model for UP (when one exists, research 07 §5.5), the Front model for RIGHT and
 // DOWN, mirrored for LEFT; the orange ground wedge "›" of prep board pieces points along `dir` (rotated on the ground
-// plane). `setDir(dir)` re-orients a live view (swapping Front ⇄ Back without a fallback flash). Enemies flip by the
+// plane). `setDir(dir)` re-orients a live view (swapping Front ⇄ Back without a fallback flash). In battle the MODEL of
+// an operator or summon also turns toward the target of each attack as that attack starts, and keeps that facing until
+// the next attack (display only, render/facing.js, DESIGN §37.329: PR #730 by @Seals-awa). Enemies flip by the
 // sign of their horizontal velocity (with hysteresis). A dead or knocked-out operator facing UP falls and lies with its
 // Front model — 131 of the 135 Back skeletons have no Die clip (GitHub issue #25: the Back model went on with its
 // attack loop under the redeploy ring) — and stands up again with the Back model (`_wantsBack`, `_syncModel`).
@@ -34,7 +36,9 @@
 // col])` keeps a dead operator on the tile it lies on (row / col: where it fell, or its home — sim Battle._layBody,
 // player report F5 after 0.1.0) in its knocked-down pose — the Spine Die clip played once and held on its last
 // frame (the collapsed / kneeling pose with closed eyes; the Front model's for one facing UP unless its Back skeleton has its own Die clip, see above), slightly
-// greyed — with a redeploy ring above its head:
+// greyed — or, for a Die clip that fades the whole model out (暴躁铁皮's robot breaking apart, 魔王 dissolving), on its
+// last frame that still draws 90 % of the model (spine.js downHoldTime, SpineActor.holdDown; DESIGN §37.393) — with a
+// redeploy ring above its head:
 // a dark disc, a mint arc filling as the respawn timer runs and the seconds left; once the timer is done and it still
 // waits, a full amber ring with "DP" (not enough DP) or a red ring with "!" (its tile is taken). `onDeploy` (the
 // redeploy) plays the deploy clip and restores the normal look; `setDown(null)` on a dead view lets it fade out.
@@ -65,8 +69,8 @@
 // like a filling progress ring, and its refill was the same white as the 元素值 left. The disc comes from the hudRings
 // atlas, the bars are tinted Texture.WHITE sprites; built on first use and hidden when idle.
 //
-// ItemView renders hand items as a floating icon plate; DeviceView renders battle devices (crates) as 3D boxes
-// with an HP bar once damaged.
+// ItemView renders hand items as their floating shop icon (frameless, GitHub #993); DeviceView renders battle devices
+// (crates) as 3D boxes with an HP bar once damaged.
 //
 // Cost control (low-end devices): a unit whose body is outside the viewport (`ctx.viewport()`, with a margin) is not
 // animated or drawn at all (its clock catches up, ≤ 0.5 s, when it comes back); `opts.lod: 'idle'` (the enemy preview
@@ -78,16 +82,22 @@
 // until then the unit is drawn directly —, and a clip too large for the box is drawn directly while it plays.
 //
 // Picking is by tile (render/pick.js, user playtest #4 item 1): views carry no hit shapes; `bounds()` is the drawn body's
-// screen rect for tooltips and overlays (view.pieceScreenRect). A dragged (lifted) item plate is drawn centred on its
+// screen rect for tooltips and overlays (view.pieceScreenRect). A dragged (lifted) item icon is drawn centred on its
 // ground point, i.e. on the pointer (render/app.js).
 
+import { progressLabel } from '../itemProgress.js';
+import { MoteRing } from './motes.js';
 import { UF, ANIM } from '../../../shared/constants.js';
 import { SpineActor } from './spine.js';
 import { skillAttackMode } from './skillAttack.js';
 import { MANIFOLD, isManifold, manifoldCopyForm, manifoldAttackForm } from './manifold.js';
-import { diamondTexture, shadowTexture, fxAtlas, tierChip, statusTexture, itemTexture, hudRings, ringArc, downLabel, HUD_DISC, ELEMENT_RING } from './textures.js';
-import { COLORS, TIER_COLORS, ENEMY_FRAME, UNIT, PROJ, statusIconKey, statusIconSuppressed } from './style.js';
+import { diamondTexture, shadowTexture, fxAtlas, tierChip, statusTexture, itemTexture, itemIconTexture, ITEM_ICON, hudRings, ringArc, downLabel, HUD_DISC, ELEMENT_RING } from './textures.js';
+import { COLORS, TIER_COLORS, ENEMY_FRAME, UNIT, PROJ, BENCH_UNIT, BENCH_ITEM, statusIconKey, statusIconSuppressed } from './style.js';
+import { stealthIconCovered } from './vfx/stealthcover.js';
 import { drawCrate, rowDepthKey, ROW_KEY, deviceBoxOf, DEVICE_BOX } from './tiles.js';
+import { startAtkInterval, nextAtkInterval, clampAtkInterval } from './attackRate.js';
+import { FacingState, faceModeFlags, faceModeFor, faceAction } from './facing.js';
+import { FACE_MODES } from './faceModes.js';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const DIRS = ['UP', 'RIGHT', 'DOWN', 'LEFT'];
@@ -223,6 +233,12 @@ export const SLIDE_FRICTION = 1;
  */
 const DIE_FADE_TAIL = 0.55;
 /**
+ * Game s within which an 'atk' handed out after an enemy's `cast` of a `strike` slot is that cast's attack (UnitView.onCast):
+ * the sim sends both in one tick (the cast from the attack's `before` hook, the 'atk' of each target right after), so one
+ * render batch hands them out together; the window only covers a batch split by a late frame.
+ */
+export const STRIKE_WINDOW = 0.25;
+/**
  * Longest Die clip a death plays out (s): the longest enemy Die clip of data/assets.json is 盐风主教昆图斯's 7.97 s (234
  * enemy Die clips; the old 1.6 s cap cut 25 of them short — the bosses' most), and the official client plays its clip
  * out (PR #380). It only bounds a view whose data lies.
@@ -306,6 +322,9 @@ export const WOLF_PIPS = Object.freeze({ size: 0.1, min: 5, max: 9, gap: 2, pad:
  * - 暴鸰 flies on its bomb-less *_2 clips once its one bomb left (the official prefab's mode S1: Move→Move_2, Idle→Idle_2,
  *   Die→Die_2; user feedback after 0.1.0, D4: the bomb used to stay under the drone — no change clip, the drop is its
  *   Attack clip);
+ * - 「致命」投石机 / 榴弹炮 (enemy_1388_wingnt / _2, GitHub #1031): after the one snowball leaves, form 'thrown' is the
+ *   skeleton's B_Idle / B_Move / B_Attack / B_Die. [ASSUMED] B_* is the pose after the throw and A_* is the throw;
+ *   no change clip (§37.428);
  * - 转译基底·α (user report after 0.1.0, #5): its 2 s change clip A_Die_B / _C / _D, then 寻仇者 B_*, 幽灵 C_* (no attack
  *   clip: it never attacks) or 特战术师 D_* — its manifest roles are the original form's A_Idle / A_Move;
  * - 深池逐火战士 / 精锐战士 / 护卫 (#8): knocked out → 'Die' (the 1 s 重生), the 余烬 on Idle_2 / Move_2 and its death on
@@ -349,6 +368,8 @@ const clipSet = (idle, move, die, attack = null) => Object.freeze({
   attack: attack ? loop(attack, 'attackAny') : null,
   skill: attack ? Object.freeze({ begin: null, loop: attack, end: null, via: 'attack', index: 0, idle: null }) : null,
 });
+/** A clip set without its `skill` role: the unit's own skill slot clips (anims.skills, setSkillSlot) play in that form. */
+const withoutSkill = (roles) => Object.freeze(Object.fromEntries(Object.entries(roles).filter(([k]) => k !== 'skill')));
 const EMBER = Object.freeze({
   husk: Object.freeze({ change: 'Die', end: 'Revive', next: 'revived', roles: clipSet('Idle_2', 'Move_2', 'Die_2') }),
   revived: Object.freeze({ change: null, roles: Object.freeze({}) }),
@@ -364,6 +385,10 @@ const STATUE = Object.freeze({
   fly: Object.freeze({ change: null, roles: clipSet('Idle_2', 'Move_2', 'Die_2', 'Attack_2') }),
 });
 const JAKILL2 = clipSet('C2_Idle', 'C2_Move', 'C2_Die', 'C2_Attack');
+/** [ASSUMED] B_* is the pose after the snowball leaves (A_* is the throw). No change clip. */
+const WINGNT = Object.freeze({
+  thrown: Object.freeze({ change: null, roles: clipSet('B_Idle', 'B_Move', 'B_Die', 'B_Attack') }),
+});
 /** A prisoner's 'warning' (mode R) and 'liberty' (mode L) clip sets: the clip-name suffix of each (see the list above). */
 const prisoner = (warn, free) => Object.freeze({
   warning: Object.freeze({ change: null, roles: clipSet(`Idle${warn}`, `Move${warn}`, `Die${warn}`, `Attack${warn}`) }),
@@ -390,6 +415,8 @@ export const FORMS = Object.freeze({
   char_4016_kazema: Object.freeze({
     doll: Object.freeze({ change: 'Start_B', leave: 'Start', roles: dollRoles('Idle_B', 'Die_B', 'Attack_B') }),
   }),
+  enemy_1388_wingnt: WINGNT,
+  enemy_1388_wingnt_2: WINGNT,
   enemy_1040_bombd: Object.freeze({
     bombed: Object.freeze({
       roles: Object.freeze({
@@ -416,7 +443,8 @@ export const FORMS = Object.freeze({
     husk: Object.freeze({ change: 'A_Die', end: 'B_Revive', next: 'revived', roles: clipSet('B_Idle', 'B_Move', 'B_Die') }),
     revived: Object.freeze({ change: null, roles: Object.freeze({}) }),
   }),
-  enemy_1525_blkswb: rebirth('Revive1', 'Revive2', 'Revive3', clipSet('B_Idle', 'B_Move', 'B_Die', 'B_Attack')),
+  // 锏's second form keeps the skill slot's clip (anims.skills: CircleAttack2 B_Skill2 — tools/assets/spine.mjs MACE_SKILLS)
+  enemy_1525_blkswb: rebirth('Revive1', 'Revive2', 'Revive3', withoutSkill(clipSet('B_Idle', 'B_Move', 'B_Die', 'B_Attack'))),
   enemy_1535_wlfmster: rebirth('A_revive_1', 'A_revive_2', 'A_revive_3', clipSet('B_Idle', 'B_Move', 'B_Die', 'B_Attack')),
   enemy_1539_reid: rebirth('Revive_Begin', 'Revive_Loop', 'Revive_End'),
   // 重生 on the skeleton's own Revive clip (PR #275 by @xcdoge; content/enemies/leaders.js kitUglyThing / kitXi): 巨大的丑东西
@@ -631,7 +659,7 @@ export class UnitView {
   /**
    * @param {ViewCtx} ctx
    * @param {object} info UnitInfo-like: { id, uid?, kind, side, defId, spine, avatar, tier, golden, facing, maxHp, boss?, motion?, name? }
-   * @param {{ prep?: boolean }} [opts]
+   * @param {{ prep?: boolean, bench?: boolean }} [opts]
    */
   constructor(ctx, info, opts = {}) {
     const P = ctx.P;
@@ -643,10 +671,13 @@ export class UnitView {
     // the skill slot whose Spine clip the unit shows (DESIGN §16): an ally's equipped skill; an enemy's cast slot when the
     // sim reports one (`cast` event, setSkillSlot — a multi-skill boss's Skill_01..04, PR #275)
     this.skillIndex = Number.isInteger(info.skillIndex) ? info.skillIndex : null;
+    this._cast = null;            // the last `cast` of a strike slot (onCast): { index, t }
     this.prep = !!opts.prep;
+    this.bench = !!opts.bench;
     this.lodIdle = opts.lod === 'idle';
     this.culled = false;          // outside the viewport this frame (not animated, not drawn)
     this._offDt = 0;              // animation time skipped while culled
+    this._faceHold = 0;           // how long a cast keeps the Front model round after its flag (game s; _skillFacesFront)
     this._far = false;            // small on screen (adaptive LOD, with hysteresis)
     this.isEnemy = info.side === 'enemy';
     this.isBoss = !!info.boss;
@@ -682,6 +713,20 @@ export class UnitView {
     this.hasDir = !this.isEnemy && typeof info.dir === 'string' && DIRS.includes(info.dir.toUpperCase());
     this.facing = this.dir === 'LEFT' ? -1 : 1;
     this.visFacing = this.isEnemy ? -1 : this.facing;
+    // the operator's model facing in battle (render/facing.js, DESIGN §37.329): turned toward an attack's target when the
+    // attack starts, held until the next one; `dir` above stays the deploy direction the range and the sim use
+    this.face = this.isEnemy ? null : new FacingState(this.dir);
+    // the official per-ability face modes of this operator (render/faceModes.js; none = Target for every clip)
+    this.faceRows = this.isEnemy ? null : FACE_MODES[this.info.spine] || FACE_MODES[this.info.defId] || null;
+    this._castSeen = false;       // the running skill has started an attack already (FirstCastTarget rows)
+    /** @type {{ x: number, y: number }|null} */
+    this._castTarget = null;      // FirstCastTarget: the target of the running skill's first attack
+    // the attack the model is playing, so a Front ⇄ Back swap in its middle continues it on the new model (_resumeAttack):
+    // game seconds — `lead` to the strike when it was wound up (`strike` once it started at the strike frame), `gone`
+    // since it started, `left` until its clip ends
+    /** @type {{ lead: number, strike: boolean, once: boolean, interval: number, gone: number, left: number }|null} */
+    this._pendingAttack = null;
+    this._turnReq = 0;            // the model load (_spineReq) an attack turn asked for in its middle (update)
     this.hp = Number(info.maxHp) || 1; this.maxHp = Number(info.maxHp) || 1; this.ghostHp = this.hp;
     this.sp = 0; this.spMax = 0;
     this.ammo = null;             // [rounds left, rounds in the magazine] while an ammo skill runs (sync; b.snap `ammo`)
@@ -691,6 +736,8 @@ export class UnitView {
     this.energy = null;           // [stored energies, the trait's maximum] of a 秘术师, including zero (sync; b.snap `energy`)
     this.energyHud = null;
     this.neg = 0;                 // the share of its cap a negative-HP pool holds, 0 = none (sync; b.snap `neg`, 斩业星熊's 我执)
+    this.motes = null;            // 魔王's orbiting 「微尘」: { n, wide } | null (sync; b.snap `motes`, render/motes.js)
+    this.moteRing = null;
     this.layers = 0;              // hit-negating 护盾 layers (sync; b.snap `layers`: the official layer effect, vfx/talentfx.js)
     this.charges = null;          // [stored, maximum] of a charge skill (sync; b.snap `charges`: vfx/skillfx.js)
     this.flags = 0; this.anim = ANIM.IDLE;
@@ -711,7 +758,15 @@ export class UnitView {
     this.flash = 0;
     this.bob = Math.random() * Math.PI * 2;
     this.hovered = false; this.dimmed = false; this.lift = 0;
-    this.lastAtk = -1; this.atkInterval = defaultInterval(ctx, info);
+    this.lastAtk = -1; this.atkSeen = false;
+    // `atkKnown`: the interval came from the sim (the spawn info's atkInterval or a 'rate' event), so a measured gap must
+    // not overwrite it 鈥?a pause (a stop, a stun, a redeploy) is not a slower attack rhythm (render/attackRate.js).
+    this.atkKnown = Number.isFinite(Number(info.atkInterval)) && Number(info.atkInterval) > 0;
+    // `rateSeen`: a 'rate' event (render/app.js) carried an interval AFTER this view was spawned. UnitInfo is spawn-time
+    // metadata — ordinary snapshots do not refresh it — so once an event has spoken, the snapshot's copy is stale and must
+    // not overwrite it (the frame loop drains events BEFORE sync()).
+    this.rateSeen = false;
+    this.atkInterval = startAtkInterval(info.atkInterval, defaultInterval(ctx, info));
     this.shake = 0;
     this.screen = { x: 0, y: 0, s: 1, top: 0 };
     this.placed = false;          // set by the first update's projection: until then `screen` is not on screen (bounds)
@@ -935,7 +990,7 @@ export class UnitView {
         actor.setSkillIndex(this.skillIndex ?? undefined);
         // Query at attack time: late index loads, skill slots and facing changes need no new model or request.
         actor.skillAttackMode = () => {
-          // [ASSUMED] §34.31's cast heuristic is for operators; enemy abilities and token controllers keep their roles.
+          // §34.31 / §35.20 verify operator mappings only; enemy abilities and token controllers keep their roles.
           if (this.info.kind !== 'op') return { preserve: true };
           const mode = skillAttackMode(this.ctx.skillAttackIndex?.(), {
             info: this.info, rec: this.ctx.lookupDef?.(this.info), skillIndex: this.skillIndex,
@@ -981,11 +1036,22 @@ export class UnitView {
         const at = Math.min(d, this.dieT * (this.ctx.animRate?.() || 1));
         if (at > 0) this.actor.update(at);
       } else {
-        if (this.flags & UF.SKILL) this.actor.setSkill(true);
+        // the skill stance: the flag still on, or its clip's window not yet over — an instant skill's UF.SKILL lasts a
+        // single snapshot while the Front model is only being loaded now (剑雨's clip is 2.17 s), and a model built after
+        // the flag dropped used to stand in its idle on the Front model: the turn happened, the skill animation did not
+        if (this.flags & UF.SKILL || (this._faceHold > 0 && this._skillFacesFront())) {
+          this.actor.setSkill(true);
+          // a late Front model starts the clip from its beginning: keep it on screen for the clip's own length (and its
+          // End) instead of the window the flag left
+          const d = this._skillFaceDur(false) + this._skillFaceDur(true);
+          if (d > 0) this._faceHold = Math.max(this._faceHold, d);
+        }
         this.actor.setBase(this._baseFromAnim());
         if (deployed != null) { this.actor.deploy(); if (deployed > 0) this.actor.update(deployed); }
         // a stealth-driven form (STEALTH_FORMS): the pose of the clip set in force now, even under a frozen stun
         if (STEALTH_FORMS[id]) this.actor.syncFormPose();
+        // the Front ⇄ Back swap of an attack turn (DESIGN §37.329) in the middle of that attack: the new model goes on with it
+        if (swap && req === this._turnReq) this._resumeAttack();
       }
     }, () => {
       if (req === this._spineReq) { this._spineBusy = false; this._stuckAt = 0; }
@@ -1089,6 +1155,25 @@ export class UnitView {
     this.countText = null;
     this.ammoText = null;          // 设置「弹药数量」: the magazine's count under the ammo bar (_updateAmmoCount)
     this.itemPips = [];
+    this._itemPipRows = 0;
+    this.itemProgressText = null;
+    this.setItemProgress(this.info.itemProgress);
+  }
+
+  /** Equipment's prep-side progress, below the carrier's feet in prep and combat. */
+  setItemProgress(rows) {
+    const label = (rows || []).map(progressLabel).filter(Boolean).join('\n');
+    if (!label) {
+      if (this.itemProgressText) { this.itemProgressText.text = ''; this.itemProgressText.visible = false; }
+      return;
+    }
+    if (!this.itemProgressText) {
+      this.itemProgressText = new this.P.Text('', { fontFamily: 'Bender, Oxanium, sans-serif', fontSize: 16, fontWeight: '700', fill: '#4ed8af', stroke: '#0b0f0e', strokeThickness: 4, align: 'center' });
+      this.itemProgressText.anchor.set(0.5, 0);
+      this.hud.addChild(this.itemProgressText);
+    }
+    if (this.itemProgressText.text !== label) this.itemProgressText.text = label;
+    this.itemProgressText.visible = true;
   }
 
   /** Show a stack count (token stacks in the hand) — BitmapText-free: a tiny canvas-less chip via Text. */
@@ -1107,12 +1192,20 @@ export class UnitView {
   /** Equipped item pips (prep): list of item icon URLs. */
   setItems(urls) {
     const P = this.P;
-    // morphPairing plus can carry two ordinary items and one zero-slot morph (DESIGN §34.15).
-    const list = Array.isArray(urls) ? urls.slice(0, 3) : [];
-    while (this.itemPips.length > list.length) this.itemPips.pop().destroy(); // loop-cap: at most three item pips
+    // Display every carried item, including zero-slot equipment. Balance at most three icons per row:
+    // 4 → 2+2, 5 → 3+2, 6 → 3+3; larger valid inventories use more rows instead of truncating.
+    const list = Array.isArray(urls) ? urls : [];
+    const rows = Math.ceil(list.length / 3);
+    this._itemPipRows = rows;
+    const shortRow = rows ? Math.floor(list.length / rows) : 0, longRows = rows ? list.length % rows : 0;
+    let row = 0, col = 0;
+    while (this.itemPips.length > list.length) this.itemPips.pop().destroy(); // loop-cap: the previous carried-item count
     list.forEach((u, i) => {
       let s = this.itemPips[i];
       if (!s) { s = new P.Sprite(P.Texture.EMPTY); s.anchor.set(0.5); this.hud.addChild(s); this.itemPips[i] = s; }
+      const columns = shortRow + (row < longRows ? 1 : 0);
+      s._itemRow = row; s._itemCol = col; s._itemColumns = columns;
+      if (++col === columns) { row++; col = 0; }
       if (s._url === u) return;
       s._url = u;
       const a = this.ctx.assets;
@@ -1156,6 +1249,7 @@ export class UnitView {
     this.hp = hp;
     this.sp = s.sp; this.spMax = s.spMax;
     this.ammo = s.ammo || null; this.wolves = s.wolves || null; this.neg = s.neg > 0 ? Math.min(1, s.neg) : 0;
+    this.motes = s.motes && s.motes.n > 0 ? s.motes : null;
     this.coins = s.coins || null;
     this.energy = s.energy || null;
     this.layers = s.layers > 0 ? s.layers | 0 : 0; this.charges = s.charges || null;
@@ -1174,14 +1268,41 @@ export class UnitView {
       }
     }
     if (this.isEnemy && !this.slide?.keepFacing && Math.abs(s.vx) > 0.08) this.visFacing = s.vx < 0 ? -1 : 1;
+    // a scripted sign (心虚设计师, b.snap face) wins while the unit stands: a block freezes vx, so velocity never turns it
+    if (this.isEnemy && (s.face === -1 || s.face === 1) && !this.slide) this.visFacing = s.face;
     if ((prevFlags ^ this.flags) & UF.SKILL) this.setSkill(!!(this.flags & UF.SKILL));
     if (this.anim === ANIM.DIE && this.alive) this.die();
     if (this.actor && this.alive) this.actor.setBase(this._baseFromAnim());
+    // The spawn-time interval stands in for the sim's value (#729): a skill or buff that changed it in the same tick as
+    // this attack makes the 'rate' event one step late, and the look-ahead would pace the swing with the old value.
+    // UnitInfo is NOT refreshed by ordinary snapshots, so once a 'rate' event has been applied this copy is stale —
+    // skip it, or the event would be overwritten on every frame that follows (the loop drains events, then sync()).
+    if (!this.rateSeen) {
+      const iv = Number(this.info && this.info.atkInterval);
+      if (Number.isFinite(iv) && iv > 0 && Math.abs(iv - this.atkInterval) > 1e-6) {
+        this.atkInterval = clampAtkInterval(iv);
+        this.atkKnown = true;
+        if (this.actor) this.actor.interval = this.atkInterval;
+      }
+    }
   }
 
-  /** The way the model looks (−1 left, 1 right); a FIXED_FACING leader keeps its own way whatever turn it is given. */
-  get visFacing() { return this.fixedFacing || this._visFacing; }
+  /**
+   * The way the model looks (−1 left, 1 right); a FIXED_FACING leader keeps its own way whatever turn it is given. An
+   * operator's is its facing state's mirror (render/facing.js: the deploy direction until an attack turns it; it flips
+   * where the 0.15 s turn is edge-on).
+   */
+  get visFacing() { return this.fixedFacing || (this.face ? this.face.drawSign() : this._visFacing); }
   set visFacing(v) { this._visFacing = v; }
+
+  /**
+   * The way the model looks once the attack turn that runs now is over (`visFacing` when none runs): what the official
+   * effects place by (render/vfx/wiring.js pose, boneOffset). The wind-up's cast effects (render/app/windup.js) and a
+   * late strike's shot (render/app.js: onAttack, then the attack's effects) come in the frame the 0.15 s turn starts,
+   * while the drawn mirror still shows the side the model leaves (DESIGN §37.329; the skeleton stays the one loaded —
+   * a point is read from the skeleton drawn).
+   */
+  get settledFacing() { return this.fixedFacing || (this.face ? this.face.endSign() : this._visFacing); }
 
   setWorld(x, y, z = 0) { this.x = x; this.y = y; this.z = z; }
 
@@ -1244,14 +1365,74 @@ export class UnitView {
    * others have no Die clip, so the Front model shows the fall and the held knocked-down pose (GitHub issue #25: the
    * Back model went on with its attack loop under the redeploy ring) [ASSUMED: no source says which model the official
    * client lies down with; a Back skeleton without a Die clip cannot show a fall].
+   * A skill cast is the same story with the skill clip: while the skill runs (or its clip is still on screen) and only
+   * the Front model has an animation for it, the Front model shows it — see _skillFacesFront.
    */
   _wantsBack() {
     const a = this.ctx.assets;
     const id = this.info.spine || this.info.defId;
     // an appearance may ship its own Front/Back pair, so both questions are asked of the skin, not the operator
     // (docs/SKINS.md): hasBackSpine falls back to the operator's own Back when the skin has none
-    if (this.isEnemy || this.dir !== 'UP' || !id || !a || typeof a.hasBack !== 'function' || !a.hasBack(id, this.info.skin)) return false;
+    if (this.isEnemy || !this._facesUp() || !this._hasBackModel()) return false;
+    // the skill's own animation only the Front model has: turn it round for the cast (as the fall does when the Back
+    // model has no Die clip) — the Back model otherwise plays the attack triple as its skill (via:'attack')
+    if ((this.flags & UF.SKILL || this._faceHold > 0) && this._skillFacesFront()) return false;
     return this.alive || dieClipDur(typeof a.spineEntry === 'function' ? a.spineEntry(id, this.info.skin ? { back: true, skin: this.info.skin } : { back: true }) : null) > 0;
+  }
+
+  /**
+   * Whether the facing asks for the Back model: deployed UP, or — in battle — the last attack turn went to a target above
+   * (render/facing.js FacingState.shownBack: the skeleton changes in the middle of the 0.15 s turn).
+   */
+  _facesUp() { return this.face ? this.face.shownBack : this.dir === 'UP'; }
+
+  /** The unit (its appearance) has a Back skeleton at all (assets.js hasBackSpine). */
+  _hasBackModel() {
+    const a = this.ctx.assets;
+    const id = this.info.spine || this.info.defId;
+    return !this.isEnemy && !!id && !!a && typeof a.hasBack === 'function' && !!a.hasBack(id, this.info.skin);
+  }
+
+  /**
+   * Whether the skill this unit casts is drawn by its Front model: the Back model's role for that skill — `anims.skill`,
+   * or `anims.skills[skillIndex]` — is borrowed from the attack triple (`via: 'attack'`: the resolver had no Skill clip
+   * to name, tools/assets/anim-roles.mjs) while the Front model's role is a clip of its own. Then the official client
+   * cannot show it on the Back model, and turns the Front round for the cast — the maintainer's report of 2026-10-18
+   * ("开技能转正面"). That is 10 of the 209 operators (德克萨斯 S2 剑雨, 推进之王, 蛇屠箱, 初雪, 艾雅法拉, 塞雷娅, 年 S1,
+   * 铃兰 S3, 斥罪 S2, 耀骑士临光 S2); the 164 Back models with a skill clip of their own keep playing it in place
+   * (灰烬's Back skeleton has Skill_Loop_Up / Skill_Idle_Up, excu's has Skill_Up_Begin/Loop/End — the official client
+   * does author skills for the up direction), and 75 more have the attack triple on both sides (the skill IS the attack).
+   * [ASSUMED] no source names the model for a cast (the data only proves the Back skeleton has nothing to show).
+   * "Facing up" is the model's facing (`_facesUp`): an operator an attack turned toward a target above casts the same way.
+   */
+  _skillFacesFront() {
+    if (!this.alive || this.isEnemy || !this._facesUp()) return false;
+    if (!this.ctx.assets || typeof this.ctx.assets.spineEntry !== 'function') return false;
+    const role = (e) => {
+      const a = e && e.anims;
+      if (!a) return null;
+      const s = (Number.isInteger(this.skillIndex) && a.skills && a.skills[this.skillIndex]) || a.skill;
+      return s && typeof s === 'object' ? s : null;
+    };
+    const b = role(this._modelEntry(true));
+    const f = role(this._modelEntry(false));
+    return !!b && !!f && b.via === 'attack' && f.via !== 'attack' && typeof f.loop === 'string' && f.loop !== '';
+  }
+
+  /**
+   * How long the Front model stays for a cast (game seconds): the clip an instant skill shows after the flag went off
+   * (spine.js plays such a clip once for its own length), else its End clip. 0 = the skill flag alone decides.
+   */
+  _skillFaceDur(afterFlag) {
+    const front = this._modelEntry(false);
+    const a = front && front.anims;
+    if (!a) return 0;
+    const s = (Number.isInteger(this.skillIndex) && a.skills && a.skills[this.skillIndex]) || a.skill;
+    if (!s || typeof s !== 'object' || s.via === 'attack') return 0;
+    const durs = (front && front.animations) || {};
+    const dur = (n) => (typeof n === 'string' && Number.isFinite(durs[n]) ? durs[n] : 0);
+    if (!afterFlag) return !s.begin && !s.end && s.loop !== a.idle ? dur(s.loop) : 0;
+    return dur(s.end);
   }
 
   /**
@@ -1264,8 +1445,10 @@ export class UnitView {
   }
 
   /** The model's horizontal draw sign: −1 when it is drawn mirrored (facing left; an enemy's own quirks applied). */
-  modelFlip() {
-    return (this.isEnemy ? (ENEMY_MODEL_FACES_LEFT ? -this.visFacing : this.visFacing) : this.visFacing) * (this.mirrorX ? -1 : 1);
+  /** @param {boolean} [settled] the mirror the running attack turn ends on (`settledFacing`), not the one drawn now */
+  modelFlip(settled = false) {
+    const f = settled ? this.settledFacing : this.visFacing;
+    return (this.isEnemy ? (ENEMY_MODEL_FACES_LEFT ? -f : f) : f) * (this.mirrorX ? -1 : 1);
   }
 
   /**
@@ -1274,7 +1457,9 @@ export class UnitView {
    * screen's right from the feet (the facing applied), `out.up` tiles up the model (UNIT.modelScale and the enemy factors
    * applied: the scale the model is drawn at), `out.angle` the bone's angle in the skeleton (degrees counter-clockwise
    * from its x axis, before the facing) and `out.flip` the draw sign; null when no model is drawn or none of the names
-   * is a bone of it. `strike`: the bone as the attack clip playing now poses it at its strike frame (SpineActor
+   * is a bone of it. The facing is the one an operator's attack turn that runs now ends on (`settledFacing`, DESIGN
+   * §37.329): the effects placed in the turn's first frames (the wind-up's cast effects, a late strike's shot) belong
+   * to the side the model turns to, not the one it leaves. `strike`: the bone as the attack clip playing now poses it at its strike frame (SpineActor
    * strikePose — a shot leaves the muzzle at the attack's OnAttack frame, whatever frame the model was last posed in:
    * a swung staff moves 0.3 tiles in a frame); else a clip started since the model was last posed (an attack nobody
    * wound up starts at its strike frame, a wind-up just began) is read at its own pose at its track time (bonePose:
@@ -1298,7 +1483,7 @@ export class UnitView {
     const m = b.matrix;
     const tx = m ? m.tx : b.worldX, ty = m ? m.ty : b.worldY;
     if (!Number.isFinite(tx) || !Number.isFinite(ty)) return null;
-    const flip = this.modelFlip();
+    const flip = this.modelFlip(true);
     const k = UNIT.modelScale * this.modelK;
     out.x = tx * k * flip;
     out.up = -ty * k * this.modelKY;
@@ -1320,6 +1505,8 @@ export class UnitView {
     this.hasDir = true;
     this.facing = d === 'LEFT' ? -1 : 1;
     this.visFacing = this.facing;
+    // a real re-orientation settles the model facing on the new direction (no attack turn survives it)
+    this.face?.reset(d);
     if (this.imp) this.imp.dirty = true;
     this._syncModel();
   }
@@ -1328,8 +1515,41 @@ export class UnitView {
     try { this.ctx.assets?.spine?.release(entry); } catch { /* ignore */ }
   }
 
+  /**
+   * 魔王 T1 过往尘埃 的「微尘」: b.snap `motes` → { n, wide } (sync). render/motes.js draws `n` sprites of her model's
+   * own `C_Eff_Moire_B` region circling her (the official slots `C_Eff_Moire_B` / `B2` / `B3` are attached at runtime in
+   * the real client, and every animation leaves them empty); the ring lives inside the spine container so it inherits
+   * the model's scale, facing and alpha. Orbit: the hidden 5★'s parameters (1.15 tiles, 30°/s), S2's wider
+   * `outside_radius` (2 tiles) comes as `wide`. `n` drops when a mote touches an operator (it comes back 6 s later).
+   * The 4★'s ring is decoration only: her collision is a whole-circle check, so the drawn positions do not decide
+   * anything. The hidden 5★'s ring is not drawn yet (its kit publishes no `motes`). No state, no model or no motes:
+   * nothing is drawn (and the ring is torn down).
+   */
+  _syncMotes(dt) {
+    const st = this.motes;
+    // The official orbit (render/vfx/orbitfx.js) sets this while it is actually drawing. MoteRing stays
+    // when 官方特效 is off or the trail is missing: the flag is false and this path is unchanged.
+    if (this.officialMotes) {
+      if (this.moteRing) { this.moteRing.destroy(); this.moteRing = null; }
+      return;
+    }
+    if (!st || !(st.n > 0)) {
+      if (this.moteRing) { this.moteRing.destroy(); this.moteRing = null; }
+      return;
+    }
+    const spine = this.actor && this.spineReady ? this.actor.spine : null;
+    if (!spine) return;                               // no model yet (or the fallback picture): nothing to circle
+    if (!this.moteRing) {
+      this.moteRing = new MoteRing({ PIXI: this.P, getTexture: () => this.actor?.effectTexture?.('C_Eff_Moire_B', 'C_Eff_Moire_B') });
+      spine.addChild(this.moteRing.root);
+    }
+    this.moteRing.setState(st.n, st.wide);
+    this.moteRing.update(dt);
+  }
+
   /** Destroy the current Spine actor (and its impostor) and release its asset entry (model swap / destroy). */
   _dropActor() {
+    if (this.moteRing) { this.moteRing.destroy(); this.moteRing = null; }
     if (this.imp) {
       try { if (this.imp.slot) this.ctx.impostors?.free(this.imp.slot); this.imp.sprite.destroy(); if (this.imp.rt) this.imp.rt.destroy(true); } catch { /* ignore */ }
       this.imp = null;
@@ -1344,8 +1564,12 @@ export class UnitView {
     this._actorEntry = null;
   }
 
-  /** An attack was made (b.ev 'atk'). `target` = view or null. */
-  onAttack(target, now, kind) {
+  /**
+   * An attack was made (b.ev 'atk'). `target` = view or null. `wound`: the look-ahead wound this attack up (render/app.js
+   * `woundUp`: its clip, and its facing, started in windUp); `area`: its batch hit more than one distinct target
+   * (render/facing.js markAreaAttacks).
+   */
+  onAttack(target, now, kind, wound = false, area = false) {
     if (!this.alive) return;
     this._attackForm(kind);
     this._pendingDeployElapsed = null;
@@ -1353,35 +1577,205 @@ export class UnitView {
     const once = !!PROJ[kind]?.once;
     if (!once) {
       if (this.lastAtk >= 0) {
-        const d = now - this.lastAtk;
-        if (d > 0.05 && d < 6) this.atkInterval = this.atkInterval * 0.6 + d * 0.4;
+        // the real gap between two attacks: the first one replaces the estimate (no slow-motion ramp-in), later ones
+        // follow a real change at once and only smooth tick-sized wobble (render/attackRate.js). With a sim-known
+        // interval only that small wobble is taken: a long gap is a pause, not a slower rhythm.
+        const r = nextAtkInterval(this.atkInterval, now - this.lastAtk, this.atkSeen, { authoritative: this.atkKnown });
+        this.atkInterval = r.interval;
+        if (r.measured) this.atkSeen = true;
       }
       this.lastAtk = now;
     }
-    if (target && !this.isEnemy && this.info.kind !== 'device') {
-      // operators keep their deploy direction (research 09 §1.2); enemies may turn towards their target
-    } else if (target && this.isEnemy) {
-      const dx = target.x - this.x;
-      if (Math.abs(dx) > 0.1) this.visFacing = dx < 0 ? -1 : 1;
-    }
+    // an enemy turns toward the target (#869); an operator's model turns when its attack starts (below / windUp)
+    this._faceAttack(target);
     if (target) {
       const dx = target.x - this.x, dy = target.y - this.y, len = Math.hypot(dx, dy) || 1;
       this.lungeDir.x = dx / len; this.lungeDir.y = dy / len;
     }
     this.lunge = 1;
-    if (this.actor) this.actor.attack(this.atkInterval, once); // game seconds: the actor's clock runs in game time
+    if (this.actor) {
+      this.actor.castStrike?.(this._takeStrike(now));
+      this.actor.attack(this.atkInterval, once); // game seconds: the actor's clock runs in game time
+    }
+    // an attack no wind-up started (a late batch, a lead too short for the clip) starts here, at its strike frame: that
+    // is when an operator's facing is decided (DESIGN §37.329); a wound-up one turned in windUp already
+    if (this.face && !wound) {
+      this._holdAttack(null, once, this.atkInterval);
+      this._faceTurn(target, area);
+    }
+    if (this.imp) this.imp.dirty = true;
+  }
+
+  /**
+   * The sim says this unit's attack interval CHANGED (`b.ev` ['rate', id, seconds], EV.RATE): a skill or an attack-speed
+   * buff/debuff landed (`s.interval`). It is authoritative, so the attack clip is paced right on the NEXT wind-up instead
+   * of waiting for this view to measure two attacks by itself. Later measured gaps still smooth into it.
+   * @param {number} seconds the sim's attack interval
+   */
+  /**
+   * A spawn for a unit whose view already exists (#729): a 重生 or a second life reuses the object, so the pacing state
+   * starts over from this spawn's info. Without it `rateSeen` would keep the previous life's interval and skip the fresh
+   * UnitInfo — the one case where "an event outranks the spawn info" does not hold.
+   * @param {{ atkInterval?: number } | null | undefined} info the spawn's UnitInfo
+   */
+  respawn(info) {
+    if (info) this.info = info;
+    this.rateSeen = false;
+    this.atkSeen = false;
+    this.atkKnown = Number.isFinite(Number(this.info && this.info.atkInterval)) && Number(this.info.atkInterval) > 0;
+    this.atkInterval = startAtkInterval(this.info && this.info.atkInterval, this.atkInterval);
+    if (this.actor) this.actor.interval = this.atkInterval;
+  }
+
+  setAtkInterval(seconds) {
+    const v = Number(seconds);
+    if (!Number.isFinite(v) || v <= 0) return;
+    this.atkInterval = clampAtkInterval(v);
+    this.rateSeen = true;   // an event value outranks the spawn-time UnitInfo (see sync)
+    this.atkSeen = true;
+    this.atkKnown = true;      // the sim is authoritative from here on (the gaps measured later only smooth into it)
+    if (this.actor) this.actor.interval = this.atkInterval;
+    if (this.imp) this.imp.dirty = true;
+  }
+
+  /**
+   * Face this attack's target, an enemy's way: it turns when the target is not straight ahead (|dx| > 0.1). The wind-up
+   * uses the same rule the moment its clip starts (GitHub #869): the strike used to be the first time the model turned,
+   * so a blocker redeployed behind a walking enemy was swung at while the model still faced the old walk. An operator's
+   * model turns by its own rule (_faceTurn, DESIGN §37.329).
+   */
+  _faceAttack(target) {
+    if (!target || !this.isEnemy) return;
+    const dx = target.x - this.x;
+    if (Math.abs(dx) > 0.1) this.visFacing = dx < 0 ? -1 : 1;
+  }
+
+  /**
+   * An attack of this operator / summon starts now (its wind-up was accepted, or its strike came with no wind-up): turn
+   * the model toward that attack's target (render/facing.js, DESIGN §37.329; PR #730 by @Seals-awa, on the rules the
+   * maintainer fixed on 2026-10-21 / 10-23). Display only. Nothing else turns it: no turn back when the clip ends, the
+   * target dies or leaves, or time passes — the next attack's start decides again. No turn for an area attack, while
+   * stunned / frozen / asleep, or when the clip's official face mode says `none`; `Default` goes back to the deployed
+   * facing; `FirstCastTarget` keeps the running skill's first target.
+   * @param {{ x: number, y: number }|null|undefined} target
+   * @param {boolean} area
+   * @returns {boolean} whether a turn started
+   */
+  _faceTurn(target, area) {
+    const f = this.face;
+    if (!f || this.destroyed || !this.alive) return false;
+    const skillOn = this.statuses.has('skill');
+    const firstCast = skillOn && !this._castSeen;
+    // every attack start counts as a cast of the running skill, whether the model turns or not (the review of 10-21: the
+    // ability row for a first attack that did not turn)
+    if (skillOn) this._castSeen = true;
+    if (area || !target || this._heldFacing()) return false;
+    const flags = this._faceMode(firstCast);
+    const act = faceAction(flags);
+    if (act === 'none') return false;
+    let turned;
+    if (act === 'deploy') turned = f.toDeploy();
+    else {
+      let aim = target;
+      if (flags.firstCast && skillOn) {
+        if (firstCast || !this._castTarget) this._castTarget = target;
+        aim = this._castTarget;
+      }
+      turned = f.turn(Number(aim.x) - this.x, Number(aim.y) - this.y, { front: flags.front, canBack: this._hasBackModel() });
+    }
+    return turned;
+  }
+
+  /** The model cannot start an attack (its stun clip plays in place): no turn. */
+  _heldFacing() {
+    return this.anim === ANIM.STUN || !!(this.flags & (UF.STUNNED | UF.FROZEN | UF.SLEEP));
+  }
+
+  /**
+   * The face-mode flags of the clip this attack plays (render/facing.js faceModeFor over render/faceModes.js): while a
+   * skill runs, the skill's rows — the clip playing when it is that skill's, the skill role's clip names, then the
+   * `Skill_<n>` names of the equipped slot —, then the attack clip's; otherwise the attack clip's. No row: Target.
+   * @param {boolean} firstCast this is the running skill's first attack
+   */
+  _faceMode(firstCast) {
+    const rows = this.faceRows;
+    if (!rows) return faceModeFlags('Target');
+    const a = this.actor;
+    const clip = String((a && a.current) || '');
+    const atk = a && typeof a._attackClip === 'function' ? a._attackClip() : null;
+    const attack = atk && typeof atk.loop === 'string' ? atk.loop : 'Attack';
+    const skillOn = this.statuses.has('skill');
+    /** @type {string[]} */
+    let candidates;
+    if (skillOn) {
+      // UnitInfo.skillIndex is 0-based (S1 = 0); the clips count from 1 (Skill_1)
+      const n = Number.isInteger(this.skillIndex) ? /** @type {number} */ (this.skillIndex) + 1 : 0;
+      const slot = (clip.match(/^skill_?(\d)/i) || [])[1];
+      candidates = [];
+      if (/^skill/i.test(clip) && (!n || !slot || Number(slot) === n)) candidates.push(clip);
+      const sk = a && a.roles && a.roles.skill;
+      if (sk && typeof sk === 'object') for (const k of ['loop', 'begin', 'end', 'idle']) if (typeof sk[k] === 'string' && sk[k]) candidates.push(sk[k]);
+      if (n) candidates.push(`Skill_${n}_Loop`, `Skill_${n}`);
+      candidates.push('Skill_Loop', 'Skill', attack, 'Attack');
+    } else {
+      candidates = [clip, attack, 'Attack'];
+    }
+    return faceModeFlags(faceModeFor(rows, candidates, skillOn ? 'skill' : 'attack', { firstCast })?.[1]);
+  }
+
+  /**
+   * Remember the attack the model now plays (game seconds; `lead` = to its strike frame, null = it started at the strike
+   * frame), so a Front ⇄ Back swap before its clip ends continues it on the new model (_resumeAttack).
+   */
+  _holdAttack(lead, once, interval) {
+    const a = this.actor;
+    if (!a || a.mode !== 'attack') { this._pendingAttack = null; return; }
+    const left = Number.isFinite(a.attackUntil) ? Math.max(0, a.attackUntil - a.clock) : 0;
+    this._pendingAttack = { lead: lead == null ? 0 : Math.max(0, lead), strike: lead == null, once, interval, gone: 0, left };
+  }
+
+  /**
+   * A new model took over (a Front ⇄ Back swap) while an attack was playing: the swing goes on on it — the wind-up with
+   * the lead still left, else from its strike frame plus the time since — instead of the new model standing idle (the
+   * review of PR #730 on 2026-10-19: the swap is asynchronous). A finished attack is not replayed.
+   */
+  _resumeAttack() {
+    const pa = this._pendingAttack;
+    const a = this.actor;
+    if (!pa || !a || !this.alive || pa.gone >= pa.left) return;
+    if (pa.strike || pa.gone >= pa.lead) {
+      a.attack(pa.interval, pa.once);
+      const since = pa.strike ? pa.gone : pa.gone - pa.lead;
+      if (since > 0) a.update(since);
+    } else {
+      // refused (the new skeleton's strike frame comes earlier than the lead left): the strike starts it (onAttack)
+      a.windUp(pa.interval, pa.lead - pa.gone, pa.once);
+    }
     if (this.imp) this.imp.dirty = true;
   }
 
   /**
    * An attack by this unit is `lead` game seconds ahead in the snapshot buffer: start the Spine attack wind-up now
    * so the strike frame lines up with the attack. True once started (then stop calling for that attack). `kind` = the
-   * 'atk' projKind (a one-off cast winds up at the clip's own speed).
+   * 'atk' projKind (a one-off cast winds up at the clip's own speed). `target` = that attack's view: the model faces
+   * it as the clip starts — an enemy by onAttack's rule, an operator by _faceTurn; `area` = the attack's batch hit more
+   * than one distinct target (no operator turn).
    */
-  windUp(lead, kind) {
+  windUp(lead, kind, castSlot = null, interval = this.atkInterval, target = null, area = false) {
     if (!this.alive || !this.actor || !this.spineReady) return false;
     this._attackForm(kind);
-    const ok = this.actor.windUp(this.atkInterval, lead, !!PROJ[kind]?.once);
+    this.actor.castStrike?.(this._strikeClip(castSlot));
+    const once = !!PROJ[kind]?.once;
+    const iv = clampAtkInterval(interval);
+    const ok = this.actor.windUp(iv, lead, once);
+    if (!ok) this.actor.castStrike?.(null);
+    else {
+      this._faceAttack(target);
+      if (this.face) {
+        this._holdAttack(lead, once, iv);
+        this._faceTurn(target, area);
+      }
+    }
     if (ok && this.imp) this.imp.dirty = true;
     return ok;
   }
@@ -1389,8 +1783,17 @@ export class UnitView {
   onHit() { this.flash = 1; }
 
   setSkill(on) {
+    // a new cast (or its end): its first attack is still to come (FirstCastTarget rows, _faceTurn)
+    if (on !== this.statuses.has('skill')) { this._castSeen = false; this._castTarget = null; }
     if (on) this.statuses.add('skill'); else this.statuses.delete('skill');
     if (this.actor) this.actor.setSkill(on);
+    // a cast whose animation only the Front model has: turn that model round now, the Back one after the clip (or its
+    // End) played out — _skillFacesFront / _faceHold
+    if (this._skillFacesFront()) {
+      const d = this._skillFaceDur(!on);
+      if (d > 0) this._faceHold = Math.max(this._faceHold, d);
+      this._modelDirty = true;
+    }
   }
 
   /**
@@ -1404,8 +1807,80 @@ export class UnitView {
     if (this.actor) this.actor.setSkillIndex(index);
   }
 
+  /**
+   * The sim's `cast` event at render time `now` (render/app.js, after setSkillSlot): a slot whose clip is `strike`
+   * (tools/assets/spine.mjs PREFAB_SPINE_ROLES: an attack-class skill the sim casts in its attack's `before` hook —
+   * 杰斯顿·威廉姆斯, “碎铳之簧”) is the attack of the same tick, so the next attack (onAttack, within STRIKE_WINDOW) plays that
+   * clip in place of the attack clip. Any other slot changes nothing here.
+   */
+  onCast(index, now, turnClip = null) {
+    this._cast = this._strikeClip(index) ? { index, t: now } : null;
+    if (turnClip != null) this._turnCast(index, turnClip);
+  }
+
+  /**
+   * The clip of an attack-class skill cast in the attack's turn (the sim's ['cast', id, slot, dur, clip]; enemies.js
+   * attackTurnSkill — no 'atk' comes with it): the slot's clip (`anims.skills[slot]`, else the primary `anims.skill`) when
+   * its official ability names one (`clip` > 0: the §35.29 / §35.52 tables, 昆图斯's), else null — the attack clip
+   * [ASSUMED: an attack-class ability with an empty `_animKey` shows the unit's attack; DESIGN §35.57].
+   */
+  _turnClip(index, clip) {
+    if (!(clip > 0) || !this.actor) return null;
+    const an = this.actor.entry?.anims || {};
+    const c = an.skills?.[String(index)] || an.skill;
+    return c && this.actor.has?.(c.loop) ? c : null;
+  }
+
+  /**
+   * An attack-turn cast is rendered now (onCast): its clip plays once at its own speed in place of the attack — from
+   * its strike frame unless the look-ahead wound it up (windUpCast) —, or the attack clip in the attack's rhythm when
+   * the ability names none (DESIGN §35.57). Until then the swing it replaced showed nothing (the model stood idle).
+   */
+  _turnCast(index, clip) {
+    if (!this.alive || !this.actor) return;
+    this._pendingDeployElapsed = null;
+    const c = this._turnClip(index, clip);
+    this.actor.castStrike?.(c);
+    this.actor.attack(this.atkInterval, !!c);
+    if (this.imp) this.imp.dirty = true;
+  }
+
+  /**
+   * An attack-turn cast is `lead` game s ahead in the snapshot buffer (render/app/windup.js): wind its clip up so the
+   * strike frame lands with the cast, as windUp does for an attack. True once started.
+   */
+  windUpCast(lead, index, clip) {
+    if (!this.alive || !this.actor || !this.spineReady) return false;
+    const c = this._turnClip(index, clip);
+    this.actor.castStrike?.(c);
+    const ok = this.actor.windUp(this.atkInterval, lead, !!c);
+    if (!ok) this.actor.castStrike?.(null);
+    if (ok && this.imp) this.imp.dirty = true;
+    return ok;
+  }
+
+  /** The `strike` clip of skill slot `index` in this unit's model (`anims.skills`), else null. */
+  _strikeClip(index) {
+    if (!Number.isInteger(index) || index < 0) return null;
+    const c = this.actor?.entry?.anims?.skills?.[String(index)];
+    return c && c.strike ? c : null;
+  }
+
+  /** The strike clip of the cast this attack (at `now`) makes — every target's 'atk' of that tick —; null for a plain attack. */
+  _takeStrike(now) {
+    const c = this._cast;
+    if (c && now - c.t > STRIKE_WINDOW) this._cast = null;
+    return c && now - c.t >= 0 && now - c.t <= STRIKE_WINDOW ? this._strikeClip(c.index) : null;
+  }
+
   onDeploy() {
     this.fadeIn = 0;
+    // a (re)deployment faces its deploy direction again: an attack turn does not outlive it (DESIGN §37.329)
+    if (this.face) {
+      this.face.reset(this.dir);
+      this._pendingAttack = null;
+      this._modelDirty = true;
+    }
     if (!this.alive) this.revive();
     this._pendingDeployElapsed = this.actor ? null : 0;
     if (this.actor) this.actor.deploy();
@@ -1467,6 +1942,7 @@ export class UnitView {
   die(instant = false) {
     if (!this.alive) return;
     this._pendingDeployElapsed = null;
+    this._pendingAttack = null;   // a fallen model has no swing to go on with
     this.alive = false;
     this._modelDirty = true;
     this._dieForm = this._formSpec();
@@ -1534,6 +2010,7 @@ export class UnitView {
   /** @param {number} dt real seconds @param {any} cam camera @param {number} t real clock */
   update(dt, cam, t) {
     if (this.destroyed) return;
+    this._syncMotes(dt * (this.ctx.animRate?.() ?? 1));
     if (this._pendingDeployElapsed != null) this._pendingDeployElapsed += dt * (this.ctx.animRate?.() || 1);
     // a displacement's slide (slideTo): held where it stood until the snapshot with the destination is shown, then
     // eased into the sampled position (sync keeps `lx, ly` current) under a constant deceleration
@@ -1562,6 +2039,26 @@ export class UnitView {
       }
     }
     const P = this.P;
+    // the cast's clip still on screen: once it played out and the skill is off, the Back model comes back (_skillFacesFront)
+    if (this._faceHold > 0) {
+      this._faceHold = Math.max(0, this._faceHold - dt * (this.ctx.animRate?.() ?? 1));
+      if (!this._faceHold && !(this.flags & UF.SKILL)) this._modelDirty = true;
+    }
+    // an attack turn (render/facing.js, 0.15 game s): its skeleton change is due in its middle; the attack it began with
+    // stays resumable on a new model until its clip is over
+    if (this.face) {
+      const gdt = Math.max(0, dt) * (this.ctx.animRate?.() || 1);
+      const pa = this._pendingAttack;
+      if (pa && (pa.gone += gdt) >= pa.left) this._pendingAttack = null;
+      // (the squeeze is the drawn sprite's scale, set every frame: an impostor needs no redraw for it)
+      if (this.face.turning && this.face.step(gdt)) {
+        // the load this asks for is the turn's: that new model continues the attack (_acquireSpine → _resumeAttack);
+        // a swap for another reason (a skill the Back model cannot show, a fall) shows its own clip instead
+        const req = this._spineReq;
+        this._syncModel();
+        this._turnReq = this._spineReq !== req ? this._spineReq : 0;
+      }
+    }
     // the model for the state the frame's events and snapshot left (Front ⇄ Back when it went down / stood up: die, revive)
     if (this._modelDirty) { this._modelDirty = false; this._syncModel(); }
     // a failed / timed-out model load is tried again once its wait is over (SPINE_RETRY_MS; frames only: never hidden)
@@ -1584,13 +2081,22 @@ export class UnitView {
     const hoverTo = this.flying && (this.alive || (this.dying > DIE_FADE_TAIL && !this.down)) ? FLY_HOVER : 0;
     if (this.hover !== hoverTo) this.hover = Math.abs(hoverTo - this.hover) < 1e-3 ? hoverTo : this.hover + (hoverTo - this.hover) * Math.min(1, dt * 6);
     const p = cam.project(this.x, this.y, this.z + this.hover + this.lift, this.screen);
+    // Only resting hand operators: leave logical coordinates / tile picking and the pads unchanged.
+    const bench = this.prep && this.bench && this.info.kind === 'op' && this.lift <= 0;
+    const bodyScale = bench ? BENCH_UNIT.scale : 1;
+    const down = bench ? cam.project(this.x, this.y - BENCH_UNIT.forward, this.z + this.hover, LG_P).y - p.y : 0;
+    p.y += down;
+    this.body.scale.set(bodyScale);
     this.placed = true;
     const s = p.s;
     // fades
     if (this.fadeIn < 1) this.fadeIn = Math.min(1, this.fadeIn + dt * 4);
-    let alpha = this.fadeIn;
+    // Spawn metadata can precede a first snapshot: an immediately loaded passenger is absent from it.
+    let alpha = this._seen === false ? 0 : this.fadeIn;
     if (this.down) {
-      // knocked down: the Die clip ends and holds its last frame (the actor keeps its clock), no fade
+      // knocked down: the Die clip ends and holds its last frame (the actor keeps its clock), no fade; a clip that fades
+      // the whole model out holds its last visible frame instead (spine.js downHoldTime: 暴躁铁皮, 魔王)
+      this.actor?.holdDown?.();
       this.dieT += dt;
       alpha *= DOWN_LOOK.alpha;
     } else if (this.dying > 0) {
@@ -1616,15 +2122,16 @@ export class UnitView {
     this.root.zIndex = unitDepthKey(cam, this.x, this.y, this.lift);
     // off-screen: nothing to animate or draw (bounds / hit-testing still follow `screen`)
     if (this._cull(bx, by, s, dt)) return;
-    const flip = this.modelFlip();
+    // the mirror, squeezed toward edge-on while an attack turn runs (render/facing.js drawScale; never quite 0)
+    const flip = this.modelFlip() * (this.face && this.face.turning ? Math.max(0.05, this.face.drawScale()) : 1);
 
     // shadow (on a raised top it is drawn with that block row, else in the shadow layer under everything); an enemy
     // flyer's lies on the tile under it while its body hovers from the road (shadowZ, GitHub #277)
     const shz = this.shadowZ ?? this.z;
     placeOnGround(this.ctx, this.shadow, this.ctx.layers.shadow, this.y, shz);
     const sh = cam.project(this.x, this.y, shz, SH_P);
-    this.shadow.position.set(sh.x, sh.y);
-    const shw = s * (this.isBoss ? 1.6 : 0.95) / this.shadow.texture.width;
+    this.shadow.position.set(sh.x, sh.y + down);
+    const shw = s * bodyScale * (this.isBoss ? 1.6 : 0.95) / this.shadow.texture.width;
     this.shadow.scale.set(shw, shw * (this.shadow.texture === shadowTexture() ? 1 : 1.05));
     this.shadow.alpha = 0.5 * alpha * (this.lift > 0 ? 0.6 : 1);
 
@@ -1713,13 +2220,13 @@ export class UnitView {
     if (this.aura) {
       const k = 0.35 + 0.12 * Math.sin(t * 2.2 + this.bob);
       this.aura.alpha = k;
-      this.aura.scale.set((s * 1.3) / 128, (s * 1.9) / 128);
+      this.aura.scale.set((s * bodyScale * 1.3) / 128, (s * bodyScale * 1.9) / 128);
     }
 
     // keep the original short-circuit: many views never build an actor (prep chips, diamonds, tests), so the model
     // only counts when a spine is actually shown
     const actor = spineShown ? this.actor : null;
-    const headTiles = this._headTiles = headTilesForUnit({
+    const headTiles = this._headTiles = bodyScale * headTilesForUnit({
       isEnemy: this.isEnemy, isBoss: this.isBoss, spineShown,
       bounds: actor && actor.entry ? actor.entry.bounds : null,
       modelK: this.modelK, modelKY: this.modelKY,
@@ -1858,12 +2365,21 @@ export class UnitView {
       this.countText.scale.set(clamp(s / 90, 0.5, 1.2));
       this.countText.position.set(x + s * 0.32, this.screen.y - s * 0.12);
     }
+    const pipSize = clamp(s * 0.26, 12, 30);
     for (let i = 0; i < this.itemPips.length; i++) {
       const pip = this.itemPips[i];
-      const ps = clamp(s * 0.26, 12, 30);
-      pip.width = pip.height = ps;
-      pip.position.set(this.screen.x - s * 0.36 + i * (ps + 1), this.screen.y - s * 0.05);
+      pip.width = pip.height = pipSize;
+      pip.position.set(
+        this.screen.x + (pip._itemCol - (pip._itemColumns - 1) / 2) * (pipSize + 1),
+        this.screen.y - s * 0.05 - (this._itemPipRows - 1 - pip._itemRow) * (pipSize + 2),
+      );
       pip.visible = this.alive;
+    }
+    if (this.itemProgressText) {
+      this.itemProgressText.visible = this.alive && !!this.itemProgressText.text;
+      this.itemProgressText.scale.set(clamp(s * 0.2, 10, 16) / 16);
+      const progressTop = this.itemPips.length ? Math.max(s * 0.14, -s * 0.05 + pipSize / 2 + 2) : s * 0.14;
+      this.itemProgressText.position.set(this.screen.x, this.screen.y + progressTop);
     }
   }
 
@@ -2334,7 +2850,8 @@ export class UnitView {
     if (f & UF.SLEEP) push('sleep');
     if (f & UF.COLD && !(f & UF.FROZEN)) push('cold');
     if (f & UF.INVULN) push('invuln');
-    if (f & UF.STEALTH) push('stealth');
+    // an own camouflage effect (乌啾 S2's 迷彩) hides the shared 隐匿 icon only while it is playing
+    if (f & UF.STEALTH && !stealthIconCovered(this)) push('stealth');
     for (const k of this.statuses) {
       if (out.length >= 4) break;
       if (k === 'skill') continue;
@@ -2356,7 +2873,7 @@ export class UnitView {
   bounds() {
     const s = this.screen.s || 1;
     const h = (this._headTiles || UNIT.headroom) * s;
-    const w = s * 0.7;
+    const w = s * 0.7 * this.body.scale.x;
     return { x: this.screen.x - w / 2, y: this.screen.y - h, width: w, height: h + s * 0.1 };
   }
 
@@ -2365,6 +2882,7 @@ export class UnitView {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    if (this.moteRing) { this.moteRing.destroy(); this.moteRing = null; }
     this._dropActor();
     this.shadow.destroy();
     this.blockIcon.destroy();
@@ -2411,8 +2929,9 @@ function defaultInterval(ctx, info) {
 // =============================================================================================================
 
 /**
- * Hand item: icon plate floating above its slot. While dragged (`lift` > 0) the plate is centred on its ground point —
- * the pointer (render/app.js moveDragVisual); it drops on (and equips the unit on) the tile under the pointer.
+ * Hand item: its shop icon, frameless (GitHub #993), floating above its slot in a BENCH_ITEM.size box; the framed '?'
+ * plate until the icon loads. While dragged (`lift` > 0) the box is centred on its ground point — the pointer
+ * (render/app.js moveDragVisual); it drops on (and equips the unit on) the tile under the pointer.
  */
 export class ItemView {
   constructor(ctx, info) {
@@ -2430,19 +2949,29 @@ export class ItemView {
     ctx.layers.shadow.addChild(this.shadow);
     this.root = new P.Container();
     ctx.layers.units.addChild(this.root);
-    this.plate = new P.Sprite(itemTexture(String(info.defId || 'item'), null, info.color || 0x9aa5a0));
+    this.plate = new P.Sprite(itemTexture('none', null, info.color || 0x9aa5a0));
     this.plate.anchor.set(0.5, 1);
     this.root.addChild(this.plate);
+    this.bare = false; // the plate shows the frameless icon (itemIconTexture), not the framed '?' plate
     this.info.icon = null;
     this.setIcon(info.icon);
     this.hud = null;
   }
   /** Show the item's icon (an URL; the plain plate until it loads) — again when the asset manifest named it late. */
   setIcon(url) {
-    if (this.destroyed || !url || url === this.info.icon) return;
+    if (this.destroyed || url === this.info.icon) return;
     this.info.icon = url;
+    // Item ids are reused across official versions. Cache the resolved art, like equipped-item pips do.
+    this._picture(url || 'none', null);
+    if (!url) return;
     const a = this.ctx.assets;
-    if (a?.image) a.image(url).then((img) => { if (!this.destroyed && img && this.info.icon === url) this.plate.texture = itemTexture(String(this.info.defId), img, this.info.color || 0x9aa5a0); }, () => {});
+    if (a?.image) a.image(url).then((img) => { if (!this.destroyed && img && this.info.icon === url) this._picture(url, img); }, () => {});
+  }
+  /** The loaded icon frameless (GitHub #993: the official bench shows the bare picture), else the framed '?' plate. */
+  _picture(url, img) {
+    const color = this.info.color || 0x9aa5a0;
+    this.bare = !!(img && img.width && img.height);
+    this.plate.texture = this.bare ? itemIconTexture(url, img, color) : itemTexture(url, null, color);
   }
   setWorld(x, y, z = 0) { this.x = x; this.y = y; this.z = z; }
   /** A battle snapshot sample (syncBattle syncs every unit of the field): a hand item on a scouted prep board rides
@@ -2450,13 +2979,15 @@ export class ItemView {
   sync(s) { this.x = s.x; this.y = s.y; }
   update(dt, cam, t) {
     const lifted = this.lift > 0;
-    const p = cam.project(this.x, this.y, lifted ? this.z : this.z + this.lift + 0.12 + Math.sin(t * 2 + this.bob) * 0.03, this.screen);
+    const p = cam.project(this.x, this.y, lifted ? this.z : this.z + BENCH_ITEM.lift + Math.sin(t * 2 + this.bob) * 0.03, this.screen);
     this.placed = true;
     this.root.position.set(p.x, p.y);
     this.root.zIndex = unitDepthKey(cam, this.x, this.y, this.lift);
-    const size = p.s * 0.62;
-    this.plate.scale.set(size / 128);
-    this.plate.anchor.set(0.5, lifted ? 0.5 : 1);
+    // a `size` px box: the icon's longer side (its texture has a glow margin around it), or the whole '?' plate
+    const size = p.s * BENCH_ITEM.size;
+    this.plate.scale.set(size / (this.bare ? ITEM_ICON.art : 128));
+    const margin = this.bare ? (ITEM_ICON.box - ITEM_ICON.art) / 2 / ITEM_ICON.box : 0;
+    this.plate.anchor.set(0.5, lifted ? 0.5 : 1 - margin);
     this.root.alpha = this.dimmed ? 0.35 : 1;
     placeOnGround(this.ctx, this.shadow, this.ctx.layers.shadow, this.y, this.z);
     const sh = cam.project(this.x, this.y, this.z, SH_P);
@@ -2465,9 +2996,9 @@ export class ItemView {
     this.shadow.alpha = 0.35;
     this.screen.top = lifted ? p.y - size / 2 : p.y - size;
   }
-  /** Canvas-space bounds (CSS px) of the plate (centred on the pointer while dragged). */
+  /** Canvas-space bounds (CSS px) of the icon's box (centred on the pointer while dragged). */
   bounds() {
-    const w = (this.screen.s || 1) * 0.62;
+    const w = (this.screen.s || 1) * BENCH_ITEM.size;
     return { x: this.screen.x - w / 2, y: this.lift > 0 ? this.screen.y - w / 2 : this.screen.y - w, width: w, height: w };
   }
   setHover() {}
@@ -2490,12 +3021,14 @@ export class DeviceView {
     this.id = info.id; this.uid = null;
     this.isEnemy = false;
     this.spec = deviceBoxOf(info.defId) || GENERIC_DEVICE;
-    this.turret = this.spec === DEVICE_BOX.turret;
+    this.cannon = this.spec === DEVICE_BOX.cannon;
+    this.turret = this.spec === DEVICE_BOX.turret || this.cannon;
     this.x = Number(info.x) || 0; this.y = Number(info.y) || 0; this.z = 0;
     this.hp = Number(info.maxHp) || 100; this.maxHp = this.hp;
     this.alive = true; this.remove = false; this.dying = 0; this.flags = 0;
     this.facing = info.facing === -1 ? -1 : 1;
     this.aim = this.facing > 0 ? 0 : Math.PI; this.aimTo = this.aim; this.fire = 0;
+    if (this.cannon) this.aim = this.aimTo = ({ DOWN: -Math.PI / 2, UP: Math.PI / 2, LEFT: Math.PI, RIGHT: 0 })[info.dir] ?? 0;
     this.screen = { x: 0, y: 0, s: 1, top: 0 };
     this.placed = false;
     this._headTiles = this.spec.height + 0.2;
@@ -2505,7 +3038,7 @@ export class DeviceView {
     this.hud = new P.Container();
     ctx.layers.bars.addChild(this.hud);
     this.hpBg = bar(P, this.hud, COLORS.hpBack, 0.85);
-    this.hpFill = bar(P, this.hud, this.turret ? COLORS.hpAlly : 0xe0b877);
+    this.hpFill = bar(P, this.hud, this.cannon ? COLORS.hpEnemy : this.turret ? COLORS.hpAlly : 0xe0b877);
     this.camVersion = -1;
   }
   sync(s) {
@@ -2526,7 +3059,7 @@ export class DeviceView {
   onStatus() {}
   setSkill() {}
   setFacing() {}
-  die() { if (!this.alive) return; this.alive = false; this.dying = 0.45; this.ctx.fx?.crateBreak?.(this.x, this.y, this.z, this.turret ? 0x6c777d : null); }
+  die() { if (!this.alive) return; this.alive = false; this.dying = 0.45; if (!this.cannon) this.ctx.fx?.crateBreak?.(this.x, this.y, this.z, this.turret ? 0x6c777d : null); }
   revive() { this.alive = true; this.dying = 0; this.remove = false; }
   update(dt, cam, t) {
     const shake = this.shake > 0 ? Math.sin(t * 80) * this.shake * 0.05 : 0;
@@ -2539,7 +3072,7 @@ export class DeviceView {
     const size = spec.size * (0.6 + 0.4 * k), height = spec.height * k;
     const g = this.gfx;
     if (this.box) {
-      this.box.update(cam, { x: this.x + shake, y: this.y, z: this.z, size, height, top: spec.top, side: spec.side, alpha: k });
+      this.box.update(cam, { x: this.x + shake, y: this.y, z: this.z, dir: this.info.dir, size, height, top: spec.top, side: spec.side, alpha: k });
       if (this.box.mesh) {
         if (!this.box.mesh.parent) this.ctx.layers.units.addChild(this.box.mesh);
         this.box.mesh.zIndex = zKey;
@@ -2551,7 +3084,7 @@ export class DeviceView {
       this._lastShake = !!shake;
       g.clear();
       if (!this.box) drawCrate(g, cam, this.x + shake, this.y, this.z, size, height, 1);
-      if (this.turret && height > 0.05) this._drawHead(g, cam, dt, height, k);
+      if (this.turret && !this.box?.native && height > 0.05) this._drawHead(g, cam, dt, height, k);
     }
     g.zIndex = zKey + 0.001;
     g.alpha = k;

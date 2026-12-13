@@ -19,13 +19,14 @@
 
 import { getData } from '../../../data.js';
 import { grantedBondsByMorph } from '../../../../shared/plugins/rules.js';
+import { RECORD_MAPS } from '../../../../shared/plugins/dataUtils.js';
 import { COLS, DIRECT_BONUS_STACKING } from '../../constants.js';
 import { frontOf, offsetTile } from '../../dir.js';
-import { bodyInKeys, bodyDist, bodyInRadius, bodyOnTile, bodyTileReach, bodyInRange } from '../../body.js';
+import { bodyInKeys, bodyDist, bodyInRadius, bodyOnTile, bodyTileReach, bodyInRange, bodyInRangeTile } from '../../body.js';
 
 export { COLS };
 /** Where an enemy can be hit (a huge enemy's whole hit rectangle, sim/body.js) — for every range test on enemies. */
-export { bodyInKeys, bodyDist, bodyInRadius, bodyOnTile, bodyTileReach };
+export { bodyInKeys, bodyDist, bodyInRadius, bodyOnTile, bodyTileReach, bodyInRangeTile };
 
 // =====================================================================================================================
 // numbers & data
@@ -44,9 +45,16 @@ export function gameData() {
   return DATA;
 }
 /** Tests only: swap the data object (null → reload the singleton). Also drops derived caches. */
-export function setGameData(d) { DATA = d ?? null; CORE = null; }
+export function setGameData(d) { DATA = d ?? null; CORE = null; EFFECT_ITEMS = new WeakMap(); }
 
 export const bondRecord = (id) => own(gameData().bonds, id);
+/** Per-player 规程 strategy replacement. The map is effect-id → effect-id, never a reused bond id. */
+export function playerBondRecord(battle, playerId, bondId) {
+  const record = bondRecord(bondId);
+  const effectId = battle.getPlayer(playerId)?.input?.bondEffectOverrides?.[record?.effectId];
+  const effect = effectId && battle.data.raw.effects?.[effectId];
+  return effect ? { ...record, effectId, buffs: effect.buffs, params: effect.params, effectDesc: effect.desc, effectDescRaw: effect.descRaw } : record;
+}
 export const itemRecord = (id) => own(gameData().items, id);
 export const garrisonRecord = (id) => own(gameData().garrisons, id);
 export const bandRecord = (id) => own(gameData().bands, id);
@@ -58,6 +66,83 @@ export const chessRecord = (id) => own(gameData().chess, id);
 export const itemKeyOf = (id) => String(itemRecord(id)?.effectRef ?? id ?? '').replace(/_[ab]$/, '');
 /** True for golden (进阶) items / elite chess ids. */
 export const isGoldenId = (id) => /_b$/.test(String(id ?? ''));
+
+/**
+ * Whether `data` (default: the loaded data) is another official version's build (config.version, data/versions/*;
+ * DESIGN §35.22.3). Only such data finds hand-written behaviour by charId / effectId: the default data and the plugin
+ * content sets built on it carry no config.version and keep the by-id lookups of before versions M0, so a plugin that
+ * patches an official record's charId or effectId changes that record, not which kit or item behaviour runs.
+ */
+export const isVersionData = (data = gameData()) => !!(data && typeof data === 'object' && data.config?.version);
+
+/** Historical season-one semantics; absent version metadata always means today's rules. */
+export const isFirstPeriod = (data = gameData()) => isVersionData(data) && data.config.season === 'act1autochess';
+
+/**
+ * Whether `id` names an official record of data file `file` (`chess`, `items` …), not a plugin's namespaced one
+ * (shared/plugins/dataUtils.js RECORD_MAPS: chess_x_ / item_x_ …).
+ */
+export const isOfficialId = (file, id) => !String(id ?? '').startsWith(`${RECORD_MAPS[file]?.[0] ?? '\0'}_`);
+
+/**
+ * The behaviour of an item is named by the normal record's effectId (versions M0, docs/SIM.md §7.2): another official
+ * version reuses item ids for other effects, while an effectId keeps its meaning. A golden record (effectId
+ * eff_acgarmNNN) counts as its normal one (baseId); a plugin record follows its effectRef; a plugin record without one
+ * (item_x_) has no official behaviour (null). itemKeyOf stays the item's identity (combo partners, buff keys, labels).
+ * The dispatchers use it on another version's build only (isVersionData); the default data keeps the item key.
+ */
+export function itemEffectKey(id) {
+  let rec = itemRecord(id);
+  if (!rec) return null;
+  if (rec.effectRef != null) rec = itemRecord(rec.effectRef);
+  else if (!isOfficialId('items', rec.id ?? id)) return null;
+  if (rec && rec.baseId && rec.baseId !== rec.id) rec = itemRecord(rec.baseId);
+  return typeof rec?.effectId === 'string' ? rec.effectId : null;
+}
+
+/**
+ * Ids of the official item records of `items` ({ id: record }) whose behaviour is `effectId` (itemEffectKey), in data
+ * order: no plugin record (item_x_, or one that carries an effectRef — it copies its base's effectId). `normalOnly`
+ * drops the golden records.
+ */
+export function officialItemIdsWithEffect(items, effectId, { normalOnly = false } = {}) {
+  const out = [];
+  if (!items || typeof items !== 'object' || typeof effectId !== 'string') return out;
+  for (const [id, rec] of Object.entries(items)) {
+    if (!rec || typeof rec !== 'object' || rec.effectRef != null || !isOfficialId('items', id)) continue;
+    const golden = !!rec.baseId && rec.baseId !== id;
+    if (golden ? !normalOnly && own(items, rec.baseId)?.effectId === effectId : rec.effectId === effectId) out.push(id);
+  }
+  return out;
+}
+
+let EFFECT_ITEMS = new WeakMap();
+/** officialItemIdsWithEffect over the loaded data (gameData()), cached per data object. */
+export function itemIdsWithEffect(effectId, { normalOnly = false } = {}) {
+  const d = gameData();
+  let m = EFFECT_ITEMS.get(d);
+  if (!m) { m = new Map(); EFFECT_ITEMS.set(d, m); }
+  const k = `${normalOnly ? 'n' : 'a'}:${effectId}`;
+  if (!m.has(k)) m.set(k, Object.freeze(officialItemIdsWithEffect(d.items, effectId, { normalOnly })));
+  return m.get(k);
+}
+
+/** 突变细胞's effect: 凯瑟琳's one-cell allowance (bands/meta.js, server/match/player/prep.js) counts its normal records. */
+export const MUTATION_CELL_EFFECT = 'eff_acarm072';
+/** 突变细胞's normal record in the default data: data without config.version (isVersionData) counts it by this id. */
+export const MUTATION_CELL_ID = 'chess_item_5_08_e_a';
+/**
+ * The 突变细胞 ids 凯瑟琳's one-cell allowance counts in `data`: MUTATION_CELL_ID, or on another version's build the
+ * official normal records of MUTATION_CELL_EFFECT (上半: chess_item_6_08_e_a).
+ */
+export const mutationCellIds = (data = gameData()) => (isVersionData(data)
+  ? officialItemIdsWithEffect(data.items, MUTATION_CELL_EFFECT, { normalOnly: true }) : [MUTATION_CELL_ID]);
+/** Whether item `id` is a 突变细胞 the allowance counts (mutationCellIds). */
+export function isMutationCell(id, data = gameData()) {
+  if (!isVersionData(data)) return id === MUTATION_CELL_ID;
+  const rec = own(data.items, id);
+  return !!rec && rec.effectRef == null && isOfficialId('items', id) && rec.effectId === MUTATION_CELL_EFFECT;
+}
 
 /**
  * Buffs of a data record (bond / item / band / effect / garrison-like) as `{ key, bbKey, p }` where `key` is the
@@ -107,8 +192,9 @@ export function bondTier(battle, pid, bondId) {
   return b && b.active ? Math.max(1, Math.floor(num(b.tier, 1))) : 0;
 }
 export const bondActive = (battle, pid, bondId, minTier = 1) => bondTier(battle, pid, bondId) >= minTier;
-/** Live layers (also while the bond is inactive). */
-export const bondLayers = (battle, pid, bondId) => Math.max(0, num(bondState(battle, pid, bondId)?.layers, 0));
+/** Effective battle layers (permanent + temporary, also while inactive). */
+export const bondLayers = (battle, pid, bondId) => typeof battle.effectiveBondLayers === 'function'
+  ? battle.effectiveBondLayers(pid, bondId) : Math.max(0, num(bondState(battle, pid, bondId)?.layers, 0));
 /** Ids of the player's active bonds. */
 export function activeBondIds(battle, pid) {
   const out = [];
@@ -119,8 +205,8 @@ export function activeBondIds(battle, pid) {
 /** Active bond with the most layers (ties → data order); null when none is active. */
 export function topActiveBond(battle, pid) {
   let best = null, bl = -1;
-  for (const id of Object.keys(gameData().bonds || {})) {
-    if (!bondActive(battle, pid, id)) continue;
+  for (const id of battle.data.bondIds) {
+    if (!bondActive(battle, pid, id) || (battle.data.regulationLayers && battle.data.rawBond(id)?.noStack)) continue;
     const l = bondLayers(battle, pid, id);
     if (l > bl) { bl = l; best = id; }
   }
@@ -318,7 +404,8 @@ export function battleStore(battle, ns, init = () => ({})) {
 // battle: IN_BATTLE layer gains
 
 /**
- * Add IN_BATTLE layers (no-op in 联防 / boss / hidden fields: `battle.flags.layerGainsEnabled`).
+ * Add IN_BATTLE layers. No-op unless `battle.flags.layerGainsEnabled` (联防 always off; boss / hidden follow
+ * config.finalAssault.layerGainsEnabled — 规程 on, 盟约 off).
  *   playerId       receiving player
  *   bonds          bond id or array of ids (each gets `n`)
  *   n              layers per bond (floored)

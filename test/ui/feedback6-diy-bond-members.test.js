@@ -103,10 +103,10 @@ describe('feedback6 R21C: the 自选 picks in the bond popup\'s member list', ()
     assert.ok(btn, 'the 推进之王 row');
     assert.ok(textOf(btn).includes(SIEGE_NAME));
     assert.ok(!hasClass(btn, 'is-on') && !hasClass(btn, 'is-owned'));
-    assert.ok([...walk(btn)].some((v) => hasClass(v, 'uthumb') && hasClass(v, 'is-dim')), 'dimmed');
+    assert.ok([...walk(btn)].some((v) => hasClass(v, 'square-op-thumb') && hasClass(v, 'is-dim')), 'dimmed');
     assert.ok([...walk(btn)].some((v) => hasClass(v, 'bpop__diy')), 'tagged 自选');
-    const head = [...walk(pop)].find((v) => v.type === 'h4' && textOf(v).startsWith('成员'));
-    assert.ok(textOf(head).includes(`0/${n + 2}`), textOf(head));
+  assert.equal(memberButtons(pop).length, n + 2);
+  assert.equal(memberButtons(pop).filter(v => hasClass(v, 'is-on') || hasClass(v, 'is-owned')).length, 0);
     // a tap opens the operator's card, as a member's does
     btn.props.onClick();
     assert.deepEqual(calls, [[T5A, null]]);
@@ -163,17 +163,26 @@ describe('feedback6 R21C: the 自选 picks in the bond popup\'s member list', ()
     }
   });
 
-  test('a pick whose bonds are all off this match (m.private.diyBanned: never in the shop) is listed like a banned member', () => {
+  test('a pick whose bonds are all off this match (m.private.diyBanned: never in the shop) stays in the bond popup, greyed and marked', () => {
     const priv = privOf({ diyBanned: [T5A] });
     const rows = rowsOf('victoriaShip', priv);
     const r = rows.find((x) => x.id === T5A);
     assert.deepEqual([r.diy, r.banned, r.owned], [true, true, false]);
     assert.equal(rows.find((x) => x.id === T5B).banned, false, '煌 keeps its stock');
-    const btn = memberButtons(popup({ bondId: 'victoriaShip', priv })).find((v) => v.props['data-diy'] === SIEGE);
-    assert.ok(hasClass(btn, 'is-banned'));
-    assert.ok([...walk(btn)].some((v) => hasClass(v, 'bpop__ban')), 'the red ✕');
-    assert.ok([...walk(btn)].some((v) => hasClass(v, 'uthumb') && hasClass(v, 'is-dim')));
-    assert.ok(btn.props.title.endsWith('（本局禁用）'), btn.props.title);
+    // the owner, 2026-12-04: a banned member is listed as the 盟约 periods drew it (greyed, a red ✕, 本局禁用), not left out
+    const buttons = memberButtons(popup({ bondId: 'victoriaShip', priv }));
+    const btn = buttons.find((v) => v.props['data-diy'] === SIEGE);
+    assert.ok(btn && hasClass(btn, 'is-banned'), 'the popup lists the banned pick, marked banned');
+    assert.match(String(btn.props.title), /本局禁用/);
+    assert.ok([...walk(btn)].some((v) => hasClass(v, 'square-op-thumb') && hasClass(v, 'is-dim')), 'its portrait is greyed');
+    assert.ok([...walk(btn)].some((v) => hasClass(v, 'bpop__ban')), 'the red ✕ on its portrait');
+    const huang = buttons.find((v) => v.props['data-diy'] === HUANG);
+    assert.ok(huang && !hasClass(huang, 'is-banned'), '煌 is not marked');
+    // before the match nobody owns anyone: the briefing and the draft pass dimUnowned false, so only the banned pick is grey
+    const pre = memberButtons(popup({ bondId: 'victoriaShip', priv, dimUnowned: false }));
+    const greyed = (v) => [...walk(v)].some((n) => hasClass(n, 'square-op-thumb') && hasClass(n, 'is-dim'));
+    assert.deepEqual(pre.filter(greyed).map((v) => v.props['data-diy']), [SIEGE], 'pre-match: only the banned pick is grey');
+    assert.ok(buttons.filter(greyed).length > 1, 'in the match an unowned member stays grey too');
   });
 
   test('a watched teammate: their 自选 pieces on the field are rows (their picks are not sent), ours never are; the row opens THEIR operator\'s card', () => {
@@ -206,6 +215,6 @@ describe('feedback6 R21C: the 自选 picks in the bond popup\'s member list', ()
     assert.equal(bare.diy, undefined, 'without a pick (the banned list, an older caller) the slot\'s own card, as before');
     // the game screen hands the pick on to the card
     const src = readFileSync(path.join(ROOT, 'public/js/screens/game.js'), 'utf8');
-    assert.match(src, /onMember=\$\{\(id, items, standInFor, diy\) => setDetail\(\{ kind: 'chess', id, owner: bondPop\.ownerId, items: items \|\| null, standInFor: standInFor \|\| null, diy: diy \|\| null \}\)\}/);
+    assert.match(src, /onMember=\$\{\(id, items, standInFor, diy\) => \{[\s\S]*?setDetail\(\{ kind: 'chess', id, owner: bondPop\.ownerId, items: items \|\| null, standInFor: standInFor \|\| null, diy: diy \|\| null \}\);/);
   });
 });

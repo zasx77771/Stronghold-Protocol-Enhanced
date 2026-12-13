@@ -310,7 +310,13 @@ describe('user playtest #2 — UI fixes (mock harness, headless Chrome)', { skip
       }
       await page.screenshot({ path: path.join(OUT, `fix-bonds-${w}.png`) });
       // the chip opens the bond popup; facts + current effect come before the long description
-      await page.click('.dpanel .dbonds--top .dbond');
+      const side = await page.$eval('.dpanel', el => el.dataset.side);
+      const chip = await (await page.$('.dpanel .dbonds--top .dbond')).boundingBox();
+      await page.mouse.move(chip.x + chip.width / 2, chip.y + chip.height / 2);
+      await page.mouse.down(); await sleep(100);
+      assert.equal(await page.$eval('.dpanel', el => el.dataset.side), side, '#792: pointerdown must not move the card before click');
+      assert.ok(await page.$(`.uframe[data-uid="${uid}"]`), 'using the card keeps its piece selected');
+      await page.mouse.up();
       await page.waitForSelector('.bpop', { timeout: 3000 });
       const pop = await page.evaluate(() => {
         const secs = [...document.querySelectorAll('.bpop .bpop__sec')].map((s) => s.querySelector('h4')?.textContent || '');
@@ -336,6 +342,14 @@ describe('user playtest #2 — UI fixes (mock harness, headless Chrome)', { skip
       assert.ok(pop.btnTop.every(Boolean), 'the underframe stays above the bond popup');
       await sleep(450); // the pop-in animation
       await page.screenshot({ path: path.join(OUT, `fix-bondpop-${w}.png`) });
+      await page.click('.bpop__facts');
+      assert.ok(await page.$('.bpop'), 'reading inside the popup keeps it open');
+      assert.ok(await page.$(`.uframe[data-uid="${uid}"]`), 'reading the popup keeps its piece selected');
+      await page.click('.gm__gear'); await page.waitForSelector('.modal');
+      assert.equal(await page.$('.bpop'), null, '#792: another HUD control still dismisses the popup');
+      assert.equal(await page.$('.dpanel'), null, 'another HUD control dismisses the card');
+      assert.equal(await page.$('.uframe'), null, 'another HUD control clears the selection');
+      await page.keyboard.press('Escape');
       assert.deepEqual(problems, []);
       await page.close();
     }
@@ -347,34 +361,48 @@ describe('user playtest #2 — UI fixes (mock harness, headless Chrome)', { skip
     const { page, problems } = await open('phase=PREP&variant=loadout');
     const lo = await page.evaluate(() => globalThis.__MOCK__.S().priv.loadout);
     assert.ok(lo && Object.keys(lo).length >= 1, 'the mock sends m.private.loadout');
-    const badges = await page.$$eval('.scard__skill', (els) => els.map((el) => ({ custom: el.classList.contains('is-custom'), title: el.getAttribute('title') || '' })));
-    assert.ok(badges.length >= 3, 'every operator card shows its skill');
-    assert.ok(badges.some((b) => b.custom && b.title.includes('已调配')), `a card with a non-default skill (${JSON.stringify(badges)})`);
-    assert.ok(badges.some((b) => !b.custom), 'default skills stay plain');
-    // a chosen skill is never a blank square: its icon, or its slot letter when the manifest has no icon for it
-    const marks = await page.$$eval('.scard__skill.is-custom', (els) => els.map((el) => ({ img: el.querySelector('img')?.getAttribute('src') || null, glyph: el.querySelector('.scard__sglyph')?.textContent || null })));
-    for (const g of marks) assert.ok((g.img && !/empty/i.test(g.img)) || /^S[1-3]$/.test(g.glyph || ''), `custom skill badge shows an icon or S1–S3 (${JSON.stringify(g)})`);
-    await page.screenshot({ path: path.join(OUT, 'fix-loadout-shop.png') });
-    const b0 = await page.evaluate(() => globalThis.__MOCK__.S().priv.board[0].uid);
-    await tapPiece(page, b0);
-    await page.waitForSelector('.dpanel .dskill', { timeout: 3000 });
-    const d = await page.evaluate(() => ({ name: document.querySelector('.dpanel .dskill__name')?.textContent || '', tag: !!document.querySelector('.dpanel .dskill__name .dtag-loadout') }));
-    assert.ok(d.tag, `detail card marks the loadout skill (${d.name})`);
-    const icon = await page.evaluate(() => { const el = document.querySelector('.dpanel .dskill > .dskill__icon'); return { img: el?.tagName === 'IMG' ? el.getAttribute('src') : null, glyph: el?.querySelector('b')?.textContent || null }; });
-    assert.ok((icon.img && !/empty/i.test(icon.img)) || /^S[1-3]$/.test(icon.glyph || ''), `detail skill icon or S1–S3 (${JSON.stringify(icon)})`);
-    await page.evaluate(() => { const el = document.querySelector('.dpanel .dsec--skill'); el?.scrollIntoView({ block: 'center' }); });
-    await sleep(200);
-    await page.screenshot({ path: path.join(OUT, 'fix-loadout-detail.png') });
-    await page.keyboard.press('Escape');
-    const g = await page.evaluate(() => globalThis.__MOCK__.S().priv.board.find((p) => p.golden)?.uid);
-    if (g) {
-      assert.ok(await tapPiece(page, g), 'the elite is selected');
-      await page.waitForSelector('.dpanel .dsec--module', { timeout: 3000 });
-      const mod = await page.$eval('.dpanel .dmodule', (el) => ({ none: el.classList.contains('is-none'), text: el.textContent }));
-      assert.ok(mod.none && mod.text.includes('未装备模组'), `elite module unequipped (${mod.text})`);
+    // 设置 → 外观「卡面技能图标展示」 is off by default (the official cards have no skill icon, 2026-11-29).
+    // The DOM shop bar (no official uiTheme, so the WebGL shop stays off) draws .scard__skill only while it is on.
+    await page.evaluate(async () => {
+      const { updateSettings } = await import('/js/ui/settings.js');
+      updateSettings({ shopSkillIcon: true });
+    });
+    try {
+      await page.waitForFunction(() => document.querySelectorAll('.scard__skill').length >= 3, { timeout: 3000 });
+      const badges = await page.$$eval('.scard__skill', (els) => els.map((el) => ({ custom: el.classList.contains('is-custom'), title: el.getAttribute('title') || '' })));
+      assert.ok(badges.length >= 3, 'every operator card shows its skill');
+      assert.ok(badges.some((b) => b.custom && b.title.includes('已调配')), `a card with a non-default skill (${JSON.stringify(badges)})`);
+      assert.ok(badges.some((b) => !b.custom), 'default skills stay plain');
+      // a chosen skill is never a blank square: its icon, or its slot letter when the manifest has no icon for it
+      const marks = await page.$$eval('.scard__skill.is-custom', (els) => els.map((el) => ({ img: el.querySelector('img')?.getAttribute('src') || null, glyph: el.querySelector('.scard__sglyph')?.textContent || null })));
+      for (const g of marks) assert.ok((g.img && !/empty/i.test(g.img)) || /^S[1-3]$/.test(g.glyph || ''), `custom skill badge shows an icon or S1–S3 (${JSON.stringify(g)})`);
+      await page.screenshot({ path: path.join(OUT, 'fix-loadout-shop.png') });
+      const b0 = await page.evaluate(() => globalThis.__MOCK__.S().priv.board[0].uid);
+      await tapPiece(page, b0);
+      await page.waitForSelector('.dpanel .dskill', { timeout: 3000 });
+      const d = await page.evaluate(() => ({ name: document.querySelector('.dpanel .dskill__name')?.textContent || '', tag: !!document.querySelector('.dpanel .dskill__name .dtag-loadout') }));
+      assert.ok(d.tag, `detail card marks the loadout skill (${d.name})`);
+      const icon = await page.evaluate(() => { const el = document.querySelector('.dpanel .dskill > .dskill__icon'); return { img: el?.tagName === 'IMG' ? el.getAttribute('src') : null, glyph: el?.querySelector('b')?.textContent || null }; });
+      assert.ok((icon.img && !/empty/i.test(icon.img)) || /^S[1-3]$/.test(icon.glyph || ''), `detail skill icon or S1–S3 (${JSON.stringify(icon)})`);
+      await page.evaluate(() => { const el = document.querySelector('.dpanel .dsec--skill'); el?.scrollIntoView({ block: 'center' }); });
+      await sleep(200);
+      await page.screenshot({ path: path.join(OUT, 'fix-loadout-detail.png') });
+      await page.keyboard.press('Escape');
+      const g = await page.evaluate(() => globalThis.__MOCK__.S().priv.board.find((p) => p.golden)?.uid);
+      if (g) {
+        assert.ok(await tapPiece(page, g), 'the elite is selected');
+        await page.waitForSelector('.dpanel .dsec--module', { timeout: 3000 });
+        const mod = await page.$eval('.dpanel .dmodule', (el) => ({ none: el.classList.contains('is-none'), text: el.textContent }));
+        assert.ok(mod.none && mod.text.includes('未装备模组'), `elite module unequipped (${mod.text})`);
+      }
+      assert.deepEqual(problems, []);
+    } finally {
+      await page.evaluate(async () => {
+        const { updateSettings } = await import('/js/ui/settings.js');
+        updateSettings({ shopSkillIcon: false });
+      }).catch(() => {});
+      await page.close();
     }
-    assert.deepEqual(problems, []);
-    await page.close();
   });
 
   // ---- 6 -------------------------------------------------------------------------------------------------------------

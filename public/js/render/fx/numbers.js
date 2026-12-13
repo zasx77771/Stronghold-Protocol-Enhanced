@@ -1,6 +1,7 @@
 // public/js/render/fx/numbers.js — FxSystem damage numbers and screen-space labels.
 // Installed on FxSystem.prototype by ./system.js (a method container: never instantiated; `this` is the effect system).
 
+import { resourceFloat } from '../resourceNumbers.js';
 import { DMG_STYLE, HIT_TINT, dmgStyleKey } from '../style.js';
 import { camKey } from './camera.js';
 import { clamp, easeOut } from './limits.js';
@@ -36,7 +37,7 @@ const NUM_CROWD = 6;          // more live numbers than this around a spot → s
 const NUM_LANES = Object.freeze([0, -1, 1, -2, 2]);   // lane order (lane widths from the unit's head)
 
 /** Screen scale of a number's text (24 px font) at `s` px per tile. */
-const numScale = (s, big, style) => clamp(s / 115, 0.42, 1.05) * (big ? 1.35 : 1) * (style === 'heal' ? 0.9 : 1);
+const numScale = (s, big, style) => clamp(s / 115, 0.42, 1.05) * (big ? 1.35 : 1) * (style === 'heal' ? 0.9 : ['cost', 'costLoss', 'sp'].includes(style) ? 0.8 : 1);
 
 /** Characters of a damage number as drawn (heals get a '+'; a yellow MISS is four letters). */
 const numChars = (v, style) => (style === 'miss' ? 4 : String(Math.round(v)).length + (style === 'heal' ? 1 : 0));
@@ -48,13 +49,21 @@ const OFFICIAL_LIFT_SPAN = 0.4;
 
 /** Sub-professions whose attacks splash around the struck target (the 阵法术师 / 轰击术师 strike every enemy in range). */
 const SPLASH_SUBS = new Set(['aoesniper', 'splashcaster', 'bombarder', 'fortress', 'hammer']);
+/**
+ * The splash ring (GitHub #143 「建议减小所有aoe圈边的宽度」): a thin shockwave ring (`tex` 'shock', not the wide 'ring'
+ * band) starting at alpha `a0`, growing to `r` tiles over `s` real s, at most one every `gap` s on the screen [ASSUMED:
+ * the client draws no such ring — a readability cue of the remake's own; before #143 a full-alpha 'ring' band].
+ */
+export const SPLASH_RING = Object.freeze({ tex: 'shock', a0: 0.6, r: 1.1, s: 0.3, gap: 0.08 });
 
 export class FxNumbers {
   // ---- hits / numbers -----------------------------------------------------------------------------------------
 
   /**
-   * b.ev 'dmg' visual: glow + sparks in the hit colour; a melee blow (atk 'none' just before) adds its slash.
-   * `o.noSpark`: the official effects drew this hit (render/vfx/wiring.js) — only the number (and the splash ring) stay.
+   * b.ev 'dmg' visual: glow + sparks in the hit colour; a melee blow (atk 'none' just before) adds its slash; a splash
+   * attacker's hit (SPLASH_SUBS) a thin ground ring (SPLASH_RING). `o.noSpark`: the official effects drew this hit
+   * (render/vfx/wiring.js) — only the number stays (#143: the client draws no ring beside its own hit effect; until then
+   * the splash ring was drawn over it).
    */
   damage(view, amount, type, srcView, mark, o) {
     if (!view) return;
@@ -70,10 +79,10 @@ export class FxNumbers {
       if (melee) this._slash(view, srcView, px, py, s, style, big);
       this.burst(px, py, s, big ? 8 : melee ? 6 : 4, tint, { speed: melee ? 2.8 : 2.4, size: big ? 0.6 : 0.46 });
     }
-    if (srcView && this.ctx.subProfOf && SPLASH_SUBS.has(this.ctx.subProfOf(srcView.info?.defId, srcView.info))) {
-      if (!this._lastRing || this.time - this._lastRing > 0.08) {
+    if (!o?.noSpark && srcView && this.ctx.subProfOf && SPLASH_SUBS.has(this.ctx.subProfOf(srcView.info?.defId, srcView.info))) {
+      if (this._lastRing == null || this.time - this._lastRing > SPLASH_RING.gap) {
         this._lastRing = this.time;
-        this.ring(view.x, view.y, view.z || 0, 0.1, 1.1, tint, 0.3);
+        this.ring(view.x, view.y, view.z || 0, 0.1, SPLASH_RING.r, tint, SPLASH_RING.s, SPLASH_RING.tex, null, SPLASH_RING.a0);
       }
     }
     view.onHit?.();
@@ -117,11 +126,16 @@ export class FxNumbers {
     if (this.ctx.settings?.damageNumbers !== false && !this.ctx.settings?.officialDamageNumbers) this.number(view, amount, 'heal', false);
   }
 
+  resourceNumber(view, event) {
+    const receipt = resourceFloat(event, this.ctx.settings);
+    if (receipt) this.officialNumber(view, Math.abs(event[3]), receipt.type, receipt.text);
+  }
+
   /**
    * One official popup: a red integer (including 0) or the yellow MISS. It does not join a running total.
    * Position is client-side only — the sim stays deterministic.
    */
-  officialNumber(view, amount, style) {
+  officialNumber(view, amount, style, label = null) {
     if (!view) return;
     const miss = style === 'miss';
     const n = miss ? 0 : Math.round(amount);
@@ -133,20 +147,20 @@ export class FxNumbers {
     const ax = a.x, ay = a.y, s = a.s > 0 ? a.s : 100;
     const pxPerZ = ay - cam.project(view.x, view.y, base + 1, this._q).y;
     const tile = pxPerZ > 1e-3 ? pxPerZ : s;
-    const cx = ax + (Math.random() - 0.5) * OFFICIAL_JITTER_X * tile;
-    const cy = ay - (OFFICIAL_LIFT_MIN + Math.random() * OFFICIAL_LIFT_SPAN) * tile;
+    const cx = label ? ax : ax + (Math.random() - 0.5) * OFFICIAL_JITTER_X * tile;
+    const cy = ay - (label ? 0.2 : OFFICIAL_LIFT_MIN + Math.random() * OFFICIAL_LIFT_SPAN) * tile;
     const sc = numScale(s, false, style);
-    const w = numChars(n, style) * NUM_DIGIT_EM * 24 * sc * NUM_POP + NUM_GAP_PX;
+    const w = (label ? label.length : numChars(n, style)) * NUM_DIGIT_EM * 24 * sc * NUM_POP + NUM_GAP_PX;
     const h = 24 * NUM_LINE_EM * sc * NUM_POP;
     const maxNums = this.load >= 2 ? MAX_NUMBERS >> 1 : MAX_NUMBERS;
     while (this.nums.length >= maxNums) this._releaseNum(this.nums.shift());
     const t = this._takeNum(style);
     t.text.visible = true;
     t.text.alpha = 1;
-    t.text.text = miss ? 'MISS' : String(n);
+    t.text.text = label || (miss ? 'MISS' : String(n));
     Object.assign(t, {
       unit: view, style, value: n, life: 0, end: NUM_LIFE, born: now, lastHit: now, pop: 1, big: false, fading: false,
-      official: true, ox: cx - ax, oy: cy - ay, x0: view.x, y0: view.y, z0: base,
+      official: true, label, ox: cx - ax, oy: cy - ay, x0: view.x, y0: view.y, z0: base,
       risePx: NUM_RISE * tile * 0.5, _x: cx, _y: cy, _w: w, _h: h,
     });
     this.nums.push(t);
@@ -250,7 +264,7 @@ export class FxNumbers {
     t.text.alpha = 1;
     t.text.text = (style === 'heal' ? '+' : '') + n;
     Object.assign(t, {
-      unit: view, style, value: n, life: 0, end: life, born: now, lastHit: now, pop: 1, big: !!big, fading: false,
+      unit: view, style, label: null, value: n, life: 0, end: life, born: now, lastHit: now, pop: 1, big: !!big, fading: false,
       ox: cx - ax, oy: cy - ay, x0: view.x, y0: view.y, z0: base, risePx, _x: cx, _y: cy, _w: w, _h: h,
     });
     this.nums.push(t);
@@ -319,7 +333,7 @@ export class FxNumbers {
   _sizeNum(t) {
     const sc = numScale(t._s || 100, t.big, t.style);
     const pop = 1 + t.pop * (NUM_POP - 1);
-    t._w = numChars(t.value, t.style) * NUM_DIGIT_EM * 24 * sc * pop + NUM_GAP_PX;
+    t._w = (t.label ? t.label.length : numChars(t.value, t.style)) * NUM_DIGIT_EM * 24 * sc * pop + NUM_GAP_PX;
     t._h = 24 * NUM_LINE_EM * sc * pop;
     t._sc = sc;
   }

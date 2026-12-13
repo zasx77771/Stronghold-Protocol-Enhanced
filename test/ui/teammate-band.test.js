@@ -30,14 +30,16 @@ describe('ownerBandId — the picked 策略 of a player', () => {
 describe('the drawer shows the watched player\'s 策略 while scouting', () => {
   test('game.js derives the scouted player and hands bandId / bandOwner to the drawer (source)', () => {
     const game = read('public/js/screens/game.js');
-    assert.match(game, /const scoutPid = watchingOther && field\?\.prep && typeof field\.fieldId === 'string' && field\.fieldId\.startsWith\('n:'\) \? field\.fieldId\.slice\(2\) : null/);
+    // chiave-progress.e2e.test.js checks the actual owner in both prep and combat; it is no longer prep-only.
     assert.match(game, /const scoutBandId = scoutPid \? ownerBandId\(pub, scoutPid\) : null/);
     assert.match(game, /bandId=\$\{scoutBandId\} bandOwner=\$\{scoutBandOwner\}/);
   });
 
   test('InfoTab overrides the band and labels it with the owner (source); the detail card has no 策略 section', () => {
     const drawer = read('public/js/ui/enemyDrawer.js');
-    assert.match(drawer, /const band = \(bandId \|\| priv\?\.bandId\) \? data\.lookup\('bands', bandId \|\| priv\.bandId\) : null/);
+    // (PR #1043, §37.452: a live command's band comes first; else the watched player's band, else one's own)
+    assert.match(drawer, /const strategyId = command\?\.descRef\?\.bandId \|\| bandId \|\| priv\?\.bandId;/);
+    assert.match(drawer, /const band = strategyId \? data\.lookup\('bands', strategyId\) : null;/);
     assert.match(drawer, /bandOwner \? t\('\{bandOwner\} 的策略', \{ bandOwner \}\) : t\('我的策略'\)/);
     const panel = read('public/js/ui/detailPanel.js');
     assert.doesNotMatch(panel, /key="band"/, 'no 策略 section on the detail card');

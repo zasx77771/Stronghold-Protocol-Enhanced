@@ -212,7 +212,7 @@
 ] }
 ```
 
-`elementBurst` 使用 damage.js 已有爆发事件，携带 `target` 和 `source`；不再造伤害或爆发事件。
+`elementBurst` 使用 attack/element.js 已有爆发事件，携带 `target` 和 `source`；不再造伤害或爆发事件。
 [ASSUMED] `element` 是封闭词表：neural（神经，SANITY/1）、erosion（侵蚀，WATER/2）、burn（灼燃，FIRE/3）、
 apoptosis（凋亡，DARK/4）、necrosis（引擎旧有坏死，无新增官方数字 id）。不得用 WATER 等别名或猜测的新元素。
 `targetOnField`、`selfOnField` 必须为布尔值：在场表示存活、未隐藏／移除，友方还必须已部署。
@@ -238,4 +238,4 @@ apoptosis（凋亡，DARK/4）、necrosis（引擎旧有坏死，无新增官方
 
 实现位于服务端组合器及客户端加载适配器，沿用现有 DSL 动作预算、引擎助手和确定性随机数。
 不加载插件 JavaScript；不会为原版增加事件或改写 sim/shared 文件。仅使用新字段的组合包含运行时指纹；页面校验后交给禁止联网的 Worker。
-机器人、服务端 match host、浏览器及工作台试打使用相同运行时；独立测试台只模拟战斗，获得物品请用房间测试指令。
+机器人、服务端 match host、浏览器及工作台试打使用相同运行时；独立测试台只模拟战斗，并按所选官方版本的数据来跑，获得物品请用房间测试指令。

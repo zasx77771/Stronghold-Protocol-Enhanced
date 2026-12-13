@@ -12,12 +12,17 @@
 //
 // Global & imperative so every screen can open it: `openGuide(page?)`; <GuideHost/> is mounted once by main.js
 // (and by the dev mock harness); <GuideButton/> is the standard trigger (title, lobby, room, in-match menu).
+// Official versions (DESIGN §35.23): with another version on screen a line under the header says the pictures are
+// 第二期下半's and some rules of that version differ [ASSUMED: a remake note until the version notes page of M3]; the
+// tips follow its config.
 
 import { useEffect, useMemo, useRef, useState } from '../../vendor/hooks.module.js';
 import { html, Icon, MicroLabel, Button, Spinner } from './components.js';
+import { useCover } from './cover.js';
 import { createStore, useStore } from '../store.js';
 import { data, useData, artUrls, nextArtUrl } from '../data.js';
 import { t, N_ } from '../../../shared/i18n.js';
+import { DEFAULT_VERSION, shownVersion, versionLabel } from '../versions.js';
 
 const cx = (...p) => p.flat().filter(Boolean).join(' ');
 
@@ -124,6 +129,10 @@ export function GuideHost() {
   const [loaded, setLoaded] = useState(() => new Set());
   const [failed, setFailed] = useState(() => new Set());
   const boxRef = useRef(null);
+  // a dim veil (the screen shows through): the endless motion under it holds (ui/cover.js, §37.413)
+  const veilRef = useRef(null);
+  useCover(open, 'dim', veilRef);
+  const version = useStore(shownVersion);
   const n = pages.length;
   const i = n ? Math.min(Math.max(0, page), n - 1) : 0;
   const cur = pages[i] || null;
@@ -159,7 +168,7 @@ export function GuideHost() {
   const stage = guideStage(cur, failed); // the next copy when one fails to load; the tips when none is left
   const src = stage.kind === 'image' ? stage.src : null;
   const isLoaded = !!src && loaded.has(src);
-  return html`<div class="guide" role="presentation" onMouseDown=${(e) => { if (e.target === e.currentTarget) closeGuide(); }}>
+  return html`<div ref=${veilRef} class="guide" role="presentation" onMouseDown=${(e) => { if (e.target === e.currentTarget) closeGuide(); }}>
     <div class="guide__box brackets" role="dialog" aria-modal="true" aria-label=${t('玩法说明')} tabindex="-1" ref=${boxRef}>
       <header class="guide__head">
         <div class="guide__titles">
@@ -177,6 +186,7 @@ export function GuideHost() {
         </nav>` : null}
         <button type="button" class="guide__close" aria-label=${t('关闭')} title=${t('关闭 (Esc)')} onClick=${closeGuide}><${Icon} name="close" /></button>
       </header>
+      ${version !== DEFAULT_VERSION ? html`<p class="guide__vernote" data-testid="guide-version-note"><${Icon} name="info" />${t('玩法说明的图片来自第二期下半，「{version}」中部分规则不同', { version: versionLabel(version) })}</p>` : null}
 
       ${src ? html`<div class="guide__stage">
         <button type="button" class="guide__nav guide__prev" aria-label=${t('上一页')} onClick=${() => go(i - 1)}><${Icon} name="chevronLeft" /></button>

@@ -45,7 +45,8 @@ describe('rebindable shortcuts (设置 → 快捷键)', { skip: !ENABLED && 'set
     try {
       const problems = await open(page);
       await page.click('.gm__gear');
-      await page.waitForSelector('.modal .set-keys');
+      await page.click('[data-settings-tab="controls"]');
+      await page.waitForSelector('.modal .set-keys', { visible: true });
       await page.waitForFunction(() => !document.querySelector('.modal__box')?.getAnimations().some((a) => a.playState === 'running'));
       await page.$eval('.set-keys', (el) => el.scrollIntoView({ block: 'start' }));
       await page.screenshot({ path: `${OUT}/hotkeys-desktop.png` });
@@ -55,11 +56,11 @@ describe('rebindable shortcuts (设置 → 快捷键)', { skip: !ENABLED && 'set
       // Swap retreat onto X (sell's key): sell takes the old Q, and the line under the list says so.
       await page.click('.set-key[data-action="retreat"]');
       await page.waitForSelector('.set-key.is-waiting[data-action="retreat"]');
-      assert.match(await note(page), /请按下「撤退鼠标指向的干员」的新按键（Esc 取消）/);
+      assert.match(await note(page), /请按下「撤退干员（选中优先）」的新按键（Esc 取消）/);
       await page.keyboard.press('KeyX');
       await keyIs(page, 'retreat', 'X');
       assert.equal(await keyOf(page, 'sell'), 'Q');
-      assert.match(await note(page), /「撤退鼠标指向的干员」已改为 X；「出售鼠标指向的干员」原来用 X，已换成 Q/);
+      assert.match(await note(page), /「撤退干员（选中优先）」已改为 X；「出售干员（选中优先）」原来用 X，已换成 Q/);
       await page.click('.set-keys__reset');
       await keyIs(page, 'retreat', 'Q');
       assert.equal(await keyOf(page, 'sell'), 'X');
@@ -73,7 +74,7 @@ describe('rebindable shortcuts (设置 → 快捷键)', { skip: !ENABLED && 'set
       await page.keyboard.press('Escape');
       await page.waitForSelector('.set-key.is-waiting', { hidden: true });
       assert.ok(await page.$('.modal .set-keys'), 'Esc ends the wait, not the dialog');
-      assert.match(await note(page), /已取消，「撤退鼠标指向的干员」仍是 Q/);
+      assert.match(await note(page), /已取消，「撤退干员（选中优先）」仍是 Q/);
       // the focus stayed on the key: Enter waits again; Enter itself is refused and the wait goes on; W is taken
       await page.keyboard.press('Enter');
       await page.waitForSelector('.set-key.is-waiting[data-action="retreat"]');
@@ -84,7 +85,7 @@ describe('rebindable shortcuts (设置 → 快捷键)', { skip: !ENABLED && 'set
       await page.keyboard.press('KeyW');
       await keyIs(page, 'retreat', 'W');
       assert.equal(await keyOf(page, 'buy'), 'Q', 'rebinding onto W swaps the buy key');
-      assert.match(await note(page), /「撤退鼠标指向的干员」已改为 W/);
+      assert.match(await note(page), /「撤退干员（选中优先）」已改为 W/);
       assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('sp.pref.settings')).keys.retreat), 'KeyW', 'saved with the settings');
       await page.keyboard.press('Escape'); // no wait: Esc closes the dialog as before
       await page.waitForSelector('.modal', { hidden: true });
@@ -107,7 +108,8 @@ describe('rebindable shortcuts (设置 → 快捷键)', { skip: !ENABLED && 'set
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.ff-piece');
       await page.click('.gm__gear');
-      await page.waitForSelector('.modal .set-keys');
+      await page.click('[data-settings-tab="controls"]');
+      await page.waitForSelector('.modal .set-keys', { visible: true });
       assert.equal(await keyOf(page, 'retreat'), 'W');
       await page.click('.set-keys__reset');
       await keyIs(page, 'retreat', 'Q');
@@ -120,7 +122,8 @@ describe('rebindable shortcuts (设置 → 快捷键)', { skip: !ENABLED && 'set
     try {
       const problems = await open(page, { width: 640, height: 360, touch: true });
       await page.tap('.gm__gear');
-      await page.waitForSelector('.modal .set-keys');
+      await page.click('[data-settings-tab="controls"]');
+      await page.waitForSelector('.modal .set-keys', { visible: true });
       assert.match(await page.$eval('.set-keys .set-hint', (el) => el.textContent), /快捷键需要实体键盘/);
       assert.equal(await page.$eval('.set-keys__more', (el) => el.open), false, 'the list is folded on a touch-only device');
       // (tap once the dialog's entrance animation is over: a tap during it lands where the summary is about to be)
@@ -236,7 +239,8 @@ describe('rebindable shortcuts (设置 → 快捷键)', { skip: !ENABLED && 'set
     await page.keyboard.press('Escape');
 
     await page.click('.gm__gear');
-    await page.waitForSelector('.modal .set-keys');
+    await page.click('[data-settings-tab="controls"]');
+    await page.waitForSelector('.modal .set-keys', { visible: true });
     await page.hover(card(3));
     await inert('the settings dialog blocks buying');
     await page.keyboard.press('Escape');
@@ -277,7 +281,8 @@ describe('rebindable shortcuts (设置 → 快捷键)', { skip: !ENABLED && 'set
     });
     const problems = await open(page);
     await page.click('.gm__gear');
-    await page.waitForSelector('.modal .set-keys');
+    await page.click('[data-settings-tab="controls"]');
+    await page.waitForSelector('.modal .set-keys', { visible: true });
     assert.equal(await keyOf(page, 'retreat'), 'W');
     assert.equal(await keyOf(page, 'buy'), 'Q', 'migration uses the free default, keeping W for retreat');
     await page.click('.set-key[data-action="buy"]');
@@ -298,7 +303,8 @@ describe('rebindable shortcuts (设置 → 快捷键)', { skip: !ENABLED && 'set
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.ff-piece');
     await page.click('.gm__gear');
-    await page.waitForSelector('.modal .set-keys');
+    await page.click('[data-settings-tab="controls"]');
+    await page.waitForSelector('.modal .set-keys', { visible: true });
     assert.equal(await keyOf(page, 'buy'), 'B');
     assert.equal(await keyOf(page, 'retreat'), 'W');
     assert.deepEqual(problems, []);

@@ -7,7 +7,7 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,7 @@ import { BoardScene, sceneGroupVisible, LIGHTING } from '../../public/js/render/
 import { parseObj } from '../../public/js/render/board3d/obj.js';
 import { TILE_H } from '../../public/js/render/style.js';
 import { AREAS } from '../../public/js/render/board3d/layout.js';
+import { arenaField } from '../../public/js/render/arenaView.js';
 import { resolveUvTable } from '../../public/js/render/board3d/atlas.js';
 import { presetCamera } from '../../public/js/render/projection.js';
 import { sceneMaterial, sceneWaterMaterial, sceneBlend, sceneEnvTexture, focusUniforms, SCENE_LIGHT, waterMaterial, applyWaterMaterial, WATER_DEFAULTS, SCENE_WATER_DEFAULTS, WATER_TUNING, boardMaterial, glassMaterial, trapMaterial } from '../../public/js/render/board3d/materials.js';
@@ -30,7 +31,21 @@ const ENV = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
 const PY = ['python3', 'python'].find((bin) => spawnSync(bin, ['--version']).status === 0);
 const HAS_PIL = !!PY && spawnSync(PY, ['-I', '-B', '-c', 'import PIL'], { env: ENV }).status === 0;
 const stages = JSON.parse(readFileSync(path.join(ROOT, 'data/stages.json'), 'utf8'));
+// every official version's stages, for the extracted-scene checks (规程's act3autochess_m01… are only in
+// data/versions/act3autochess-v3_1; `stages` stays the default data, whose battlefields scenes.SCENES lists)
+const allStages = { ...stages };
+for (const dir of existsSync(path.join(ROOT, 'data/versions')) ? readdirSync(path.join(ROOT, 'data/versions')) : []) {
+  const file = path.join(ROOT, 'data/versions', dir, 'stages.json');
+  if (!existsSync(file)) continue;
+  for (const [id, stage] of Object.entries(JSON.parse(readFileSync(file, 'utf8')))) if (!allStages[id]) allStages[id] = stage;
+}
 const manifest = (() => { try { return JSON.parse(readFileSync(path.join(ROOT, 'data/local-assets.json'), 'utf8')); } catch { return null; } })();
+
+test('opaque albedo keeps hidden RGB, native cutouts and shared texture identity', { skip: !HAS_PIL && 'no Pillow' }, () => {
+  const result = spawnSync(PY, ['-I', '-B', path.join(ROOT, 'test/local-extract/opaque-albedo.py')], { encoding: 'utf8', env: ENV });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 
 function py(code) {
   const src = `import sys, json, struct\nsys.path.insert(0, ${JSON.stringify(TOOL)})\nimport scenes as s\n${code}`;
@@ -114,7 +129,7 @@ describe('scenes.py (no UnityPy needed)', { skip: !PY && 'no python3' }, () => {
     const { scenes } = JSON.parse(r.stdout);
     assert.equal(scenes.sub, 'scene');
     assert.equal(scenes.tex, SCENE_TEX_GROUP);
-    assert.equal(scenes.version, 4, 'manifest scene-record version; scene.json stays SCENE_VERSION');
+    assert.equal(scenes.version, 6, 'manifest scene-record version; scene.json stays SCENE_VERSION');
     const ids = scenes.stages.map((x) => x.id);
     const battlefields = Object.keys(stages).filter((id) => /^act\dautochess_m\d+$/.test(id)).sort();
     assert.deepEqual([...ids].sort(), battlefields, 'every battlefield has a scene');
@@ -134,6 +149,114 @@ describe('scenes.py (no UnityPy needed)', { skip: !PY && 'no python3' }, () => {
 print(json.dumps({'all': len(e.scene_ids([])), 'scene': len(e.scene_ids(['scene'])), 'one': e.scene_ids(['scene/act2autochess_m02']),
   'other': e.scene_ids(['emoticon']), 'missing': s.find_scene('act2autochess_m02', ['/no/such/root']) is None}))`);
     assert.deepEqual(out, { all: 11, scene: 11, one: ['act2autochess_m02'], other: [], missing: true });
+  });
+
+  test('规程 pieces are written whole: one group per prefab, unshifted; scene.json says layout "pieces" and each grid', { skip: !HAS_PIL && 'no Pillow' }, () => {
+    // regulation_scenes.py cuts and moves nothing: the client draws the one piece a view shows (render/arenaView.js)
+    const out = py(`import tempfile
+from pathlib import Path
+import regulation_scenes as r
+def tri(x, y):
+    return {'pos': [(x, y, 0.0), (x + 1, y, 0.0), (x, y + 1, -0.4)], 'uv': [(0, 0)] * 3, 'uv1': [(0, 0)] * 3,
+            'nrm': [(0, 0, -1)] * 3, 'col': [(1, 1, 1, 1)] * 3, 'idx': [0, 1, 2]}
+chunks = {('M', 0, 'sub_03'): tri(10, 11), ('M', 0, 'sub_01'): tri(4, 2), ('M', 0, 'sub_02'): tri(-3, -5), ('M', 0, 'sub_09'): {'pos': [], 'idx': []}}
+manifest = {}
+with tempfile.TemporaryDirectory() as tmp:
+    n = r._write('act3autochess_m01', chunks, {'M': {'kind': 'lit'}}, {}, None, [], tmp, manifest, lambda *_a, **_k: None)
+    doc = json.loads((Path(tmp) / 'scene' / 'act3autochess_m01' / 'scene.json').read_text(encoding='utf-8'))
+print(json.dumps({'n': n, 'layout': doc['layout'], 'grid': doc['pieceGrid'], 'pieces': len(doc['pieces']),
+  'groups': [c['group'] for c in doc['chunks']], 'bounds': [c['bounds'] for c in doc['chunks']],
+  'record': manifest['scene/act3autochess_m01']['scene'], 'table': r.PIECE_GROUPS}))`);
+    assert.equal(out.n, 2, 'scene.bin + scene.json');
+    assert.equal(out.layout, 'pieces');
+    assert.deepEqual(out.grid, { sub_01: [7, 20], sub_02: [6, 21], sub_03: [13, 21] });
+    assert.equal(out.pieces, 3);
+    assert.deepEqual(out.table, { 1: 'sub_01', 2: 'sub_02', 3: 'sub_03' });
+    assert.deepEqual(out.groups, ['sub_01', 'sub_02', 'sub_03'], 'one group per piece; an empty chunk is not written');
+    assert.deepEqual(out.bounds, [[4, 2, -0.4, 5, 3, 0], [-3, -5, -0.4, -2, -4, 0], [10, 11, -0.4, 11, 12, 0]], 'piece-local, unshifted');
+    assert.deepEqual(out.record, { path: '/assets/local/scene/act3autochess_m01/scene.json', kind: 'Scene', chunks: 3, version: 6 });
+  });
+
+  test('规程 lightmap atlas: three pages share one 2 × 2 atlas (row 0 at the bottom, flipY), page UVs land inside their cell', () => {
+    const out = py(`import regulation_scenes as r
+print(json.dumps({
+  'slots': [list(r.atlas_slot(i, 1024)) for i in range(3)],
+  'uv': [list(r.atlas_uv(u, v, i, 1024)) for i, u, v in ((0, 0, 0), (0, 1, 1), (1, 0, 0), (2, 0.5, 0.5))],
+}))`);
+    assert.deepEqual(out.slots, [[0, 0, 1008, 2048], [1, 0, 1008, 2048], [0, 1, 1008, 2048]]);
+    assert.deepEqual(out.uv, [[8 / 2048, 8 / 2048], [1016 / 2048, 1016 / 2048], [1032 / 2048, 8 / 2048], [512 / 2048, 1536 / 2048]]);
+  });
+
+  test('规程 lightmap resize keeps indirect RGB where the shadowmask alpha is 0', { skip: !HAS_PIL && 'no Pillow' }, () => {
+    const out = py(`from PIL import Image
+import regulation_scenes as r
+im = Image.new('RGBA', (32, 32), (200, 100, 50, 0))
+im.putpixel((16, 16), (200, 100, 50, 255))
+straight = r.resize_straight(im, (8, 8), Image.LANCZOS)
+prem = im.resize((8, 8), Image.LANCZOS)
+a = Image.new('RGBA', (4, 4), (180, 40, 20, 0))
+b = Image.new('RGBA', (4, 4), (180, 40, 20, 0))
+images, _chunks = r._atlas([a, b], {}, lambda *_a, **_k: None, 't', gutter=0)
+page = Image.new('RGBA', (4, 4), (0, 0, 0, 255))
+page.putpixel((0, 3), (255, 255, 255, 255))
+print(json.dumps({
+  'straight': list(straight.getpixel((0, 0)))[:3],
+  'prem': list(prem.getpixel((0, 0)))[:3],
+  'atlas': list(images[0].getpixel((0, 4)))[:3],
+  'share': r.lightmap_black_share(page, [(0, 0), (1, 1)]),
+  'outside': r.lightmap_black_share(page, [(-0.1, 0.5)]),
+}))`);
+    assert.ok(out.straight[0] > 100 && out.straight[1] > 40, JSON.stringify(out.straight));
+    assert.deepEqual(out.prem, [0, 0, 0]);
+    assert.ok(out.atlas[0] > 100, JSON.stringify(out.atlas));
+    assert.equal(out.share, 0.5);
+    assert.equal(out.outside, 1);
+  });
+
+  test('--only scene selects the ten 规程 stages without folding them into the covenant list', () => {
+    const out = py(`import extract as e, regulation_scenes as r
+print(json.dumps({
+  'all': e.regulation_ids([]), 'scene': e.regulation_ids(['scene']), 'one': e.regulation_ids(['scene/act3autochess_m01']),
+  'other': e.regulation_ids(['emoticon']), 'covenant': len(e.scene_ids([])),
+  'overlap': sorted(set(e.scene_ids([])) & set(r.REGULATION_IDS)),
+  'prefab': r.prefab_rel('act3autochess_m01', 1), 'missing': r.find_prefab('act3autochess_m01', 1, ['/no/such/root']) is None,
+}))`);
+    assert.equal(out.all.length, 10);
+    assert.deepEqual(out.scene, out.all);
+    assert.deepEqual([...out.all].sort(), [
+      'act3autochess_m01', 'act3autochess_m02', 'act3autochess_m03', 'act3autochess_m04', 'act3autochess_m05',
+      'act3autochess_m06', 'act3autochess_m09', 'act3autochess_m10', 'act3autochess_m11', 'act3autochess_m12',
+    ]);
+    assert.deepEqual(out.one, ['act3autochess_m01']);
+    assert.deepEqual(out.other, []);
+    assert.equal(out.covenant, 11);
+    assert.deepEqual(out.overlap, []);
+    assert.equal(out.prefab, 'battle/prefabs/levelprefabs/activities/act3autochess/level_act3autochess_m01/level_act3autochess_m01_sub_01/level_act3autochess_m01_sub_01.ab');
+    assert.equal(out.missing, true);
+  });
+
+  test('规程 stages stay out of expectedGroups', () => {
+    const r = spawnSync(PY, ['-I', '-B', path.join(TOOL, 'extract.py'), '--print-jobs'], { encoding: 'utf8', env: ENV });
+    assert.equal(r.status, 0, r.stderr);
+    const j = JSON.parse(r.stdout);
+    const ids = j.regulationScenes.stages.map((st) => st.id);
+    assert.equal(j.scenes.stages.length, 11);
+    assert.equal(ids.length, 10);
+    assert.ok(!j.expectedGroups.some((g) => g.startsWith('scene/act3autochess')), j.expectedGroups.filter((g) => g.startsWith('scene/')).join());
+    assert.equal(j.regulationScenes.stages[0].prefabs.length, 3);
+    assert.ok(j.regulationScenes.stages[0].prefabs[0].endsWith('level_act3autochess_m01_sub_01.ab'));
+    const depsOf = Object.fromEntries(j.regulationScenes.stages.map((st) => [st.id, st.deps]));
+    assert.deepEqual(depsOf.act3autochess_m01, ['arts/maps/map_autochesssand/res.ab', 'arts/maps/effect.ab']);
+    assert.deepEqual(depsOf.act3autochess_m05, ['arts/maps/map_syracuse_metro/res.ab', 'arts/maps/common/meshes/s_background_common.ab']);
+    assert.deepEqual(depsOf.act3autochess_m09, ['arts/maps/map_icewild/res.ab', 'arts/maps/map_icewild/background_mesh/s_background_icewild.ab']);
+    assert.deepEqual(depsOf.act3autochess_m10, ['arts/maps/map_ltny2/res.ab', 'arts/maps/map_ltny2/background_mesh/bg_church_tower.ab']);
+    assert.deepEqual(depsOf.act3autochess_m11, depsOf.act3autochess_m09);
+    assert.deepEqual(depsOf.act3autochess_m12, depsOf.act3autochess_m10);
+  });
+
+  test('a disabled group is kept for the duplicate check and left out of scene.bin (#918)', () => {
+    const out = py(`print(json.dumps({'off': s.chunk_group_exported('inactive'), 'base': s.chunk_group_exported(''), 'hidden': s.chunk_group_exported('HIDDEN@3'), 'none': s.chunk_group_exported(None)}))`);
+    assert.deepEqual(out, { off: false, base: true, hidden: true, none: true });
   });
 
   test('board space: Unity anchor-local (x, y, −z); transforms compose; a mirrored transform has a negative determinant', () => {
@@ -226,7 +349,7 @@ print(json.dumps({
   'lossless': lossless.get('webp'), 'lossy': lossy.get('webp'), 'match': match,
 }))`);
     assert.equal(out.mesh, SCENE_VERSION);
-    assert.equal(out.ver, 4);
+    assert.equal(out.ver, 6);
     assert.deepEqual(out.metro, ['map', 'normalMap', 'glossMap', 'emissionMap']);
     assert.deepEqual(out.floor, ['map', 'normalMap', 'glossMap']);
     assert.deepEqual(out.cut, ['map', 'normalMap', 'glossMap', 'emissionMap']);
@@ -283,6 +406,43 @@ print(json.dumps({
       assert.equal(out.mode, null);
     }
   });
+});
+
+test('scene transport writer: one scene.bin by default, parts only on request, a shorter export drops stale parts', { skip: !PY && 'no Python' }, () => {
+  const out = py(`import tempfile, hashlib, os
+from pathlib import Path
+os.environ.pop('SP_SCENE_PART_BYTES', None)
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    raw = b'abc' * 5000001
+    whole = s.write_scene_bins(folder, raw)
+    parts = s.write_scene_bins(folder, raw, part_bytes=15000000)
+    joined = b''.join((folder / p['name']).read_bytes() for p in parts)
+    entry = {'scene': {}}
+    s.record_scene_bins(entry, 'x', parts)
+    keys_split = sorted(entry)
+    os.environ['SP_SCENE_PART_BYTES'] = '15000000'
+    by_env = s.write_scene_bins(folder, raw)
+    del os.environ['SP_SCENE_PART_BYTES']
+    small = s.write_scene_bins(folder, b'abc')
+    s.record_scene_bins(entry, 'x', small)
+    left = sorted(p.name for p in folder.iterdir())
+    rejected = False
+    try:
+        s.write_scene_bins(folder, b'')
+    except ValueError:
+        rejected = True
+    print(json.dumps({'whole': whole, 'parts': parts, 'byEnv': len(by_env), 'same': hashlib.sha256(raw).digest() == hashlib.sha256(joined).digest(),
+                      'small': small, 'keysSplit': keys_split, 'keysAfter': sorted(entry), 'left': left, 'emptyRejected': rejected}))`);
+  assert.deepEqual(out.whole, [{ key: 'bin', bytes: 15000003, name: 'scene.bin' }], 'one file unless a part size is asked for');
+  assert.deepEqual(out.parts.map(p => [p.key, p.bytes]), [['bin', 15000000], ['bin1', 3]]);
+  assert.equal(out.byEnv, 2, 'SP_SCENE_PART_BYTES splits too');
+  assert.equal(out.same, true);
+  assert.deepEqual(out.keysSplit, ['bin', 'bin1', 'scene']);
+  assert.deepEqual(out.small, [{ key: 'bin', bytes: 3, name: 'scene.bin' }]);
+  assert.deepEqual(out.keysAfter, ['bin', 'scene'], 'the stale bin1 key is dropped');
+  assert.deepEqual(out.left, ['scene.bin'], 'the stale scene1.bin is removed');
+  assert.equal(out.emptyRejected, true);
 });
 
 describe('scene chunks (load.js)', () => {
@@ -345,12 +505,21 @@ describe('scene chunks (load.js)', () => {
     const rects = sceneGroupRects(parseSceneChunks(doc, bin));
     assert.deepEqual(Object.keys(rects).sort(), ['HIDDEN@1', 'HIDDEN@2', 'HIDDEN@3']);
     assert.deepEqual(rects['HIDDEN@1'], [4, 9, 6, 10], 'union of the group\'s chunks');
-    const shown = (areas) => Object.keys(rects).filter((g) => sceneGroupVisible(rects[g], areas)).sort();
+    const shown = (areas) => Object.keys(rects).filter((g) => sceneGroupVisible(rects[g], areas, g)).sort();
     assert.deepEqual(shown(AREAS.normal), ['HIDDEN@1'], 'own field');
     assert.deepEqual(shown(AREAS.unite), ['HIDDEN@1', 'HIDDEN@2'], 'both normal fields');
     assert.deepEqual(shown(AREAS.boss), ['HIDDEN@3'], 'the boss field');
     assert.deepEqual(shown(AREAS.all), ['HIDDEN@1', 'HIDDEN@2', 'HIDDEN@3']);
     assert.equal(sceneGroupVisible(null, AREAS.normal), true, 'a part without bounds is shown');
+    // GitHub #918: fog_1 / fog_2 (a later extract: mapeff_survival_shadow_*) are one ±30 quad each at the
+    // origin, height −0.02. That centre is inside the boss field and outside a normal / 联防 field.
+    const shadow = [-30, -30, 30, 30];
+    for (const areas of [AREAS.normal, AREAS.unite, AREAS.boss, AREAS.all]) {
+      assert.equal(sceneGroupVisible(shadow, areas, 'inactive'), false, 'a disabled group stays off');
+    }
+    assert.equal(sceneGroupVisible(null, AREAS.boss, 'inactive'), false, 'missing bounds do not bring it back');
+    assert.equal(sceneGroupVisible(shadow, AREAS.boss, 'HIDDEN@3'), true, 'the boss sub-graphic at the same centre stays');
+    assert.equal(sceneGroupVisible(shadow, AREAS.normal, 'HIDDEN@3'), false);
   });
 
   test('loadScenePack: scene.json + scene.bin + lightmap pages + textures through the store; null when not listed or malformed', async () => {
@@ -384,6 +553,31 @@ describe('scene chunks (load.js)', () => {
       assert.ok(lit.images.tex.TX_E && !lit.images.data.TX_E, 'emission is an sRGB colour map');
       assert.ok(!lit.images.tex.TX_N && !lit.images.tex.TX_M, 'data maps stay out of the sRGB textures');
       resetBoardPack();
+      const wholeFetch = globalThis.fetch;
+      const cuts = [0, 4, 17, 39, 60, 85, 112, bin.byteLength];
+      const parts = cuts.slice(1).map((end,i) => end-cuts[i]);
+      json = { ...doc, binParts:parts };
+      const binaries = new Map(parts.map((_,i) => {
+        const path = i ? `/s/scene${i}.bin` : '/s/scene.bin';
+        urls[`${group}|${i ? `bin${i}` : 'bin'}`] = path;
+        return [path,bin.slice(cuts[i],cuts[i+1])];
+      }));
+      globalThis.fetch = async u => binaries.has(u) ? new Response(binaries.get(u)) : wholeFetch(u);
+      const split = await loadScenePack(store, 'act2autochess_m02');
+      assert.ok(split, 'seven transport parts restore the existing mesh layout across attribute boundaries');
+      assert.deepEqual(split.chunks.map(c => [...c.index]), pack.chunks.map(c => [...c.index]));
+      assert.deepEqual(split.chunks.map(c => [...c.position]), pack.chunks.map(c => [...c.position]));
+      resetBoardPack();
+      const requested = [];
+      globalThis.fetch = async u => {
+        requested.push(u);
+        return u === '/s/scene3.bin' ? new Response(null,{status:404})
+          : binaries.has(u) ? new Response(binaries.get(u)) : wholeFetch(u);
+      };
+      assert.equal(await loadScenePack(store, 'act2autochess_m02'), null, 'missing part keeps the fallback board');
+      assert.ok(!requested.includes('/s/scene4.bin'),'stop requesting after the first missing part');
+      globalThis.fetch = wholeFetch;
+      resetBoardPack();
       json = { ...doc, version: SCENE_VERSION + 1 };
       assert.equal(await loadScenePack(store, 'act2autochess_m02'), null, 'unknown version → the procedural board');
       json = doc;
@@ -399,6 +593,43 @@ describe('scene materials', () => {
     assert.equal(sceneBlend({ keywords: ['_ALPHATEST_ON'] }), 'cutout');
     assert.equal(sceneBlend({ keywords: ['_ALPHABLEND_ON', '_EMISSION'] }), 'blend');
     assert.equal(sceneBlend(null), 'opaque');
+  });
+
+  test('opaque and cutout scene materials write alpha 1; only blend keeps the albedo alpha', () => {
+    const focus = focusUniforms(THREE);
+    const map = new THREE.Texture();
+    // MT_icewild: Standard-Ice, _Mode 0, no alpha keyword. The floor texels store ~0 in alpha.
+    const ice = sceneMaterial(THREE, {
+      map,
+      info: { shader: 'Torappu/Scene/Standard-Ice', keywords: ['_EMISSION', '_METALLICGLOSSMAP', '_NORMALMAP'] },
+    }, focus);
+    const cutout = sceneMaterial(THREE, {
+      map,
+      info: { keywords: ['_ALPHATEST_ON'], floats: { _Cutoff: 0.5 } },
+    }, focus);
+    const blend = sceneMaterial(THREE, { map, info: { keywords: ['_ALPHABLEND_ON'] } }, focus);
+    const premul = sceneMaterial(THREE, { map, info: { keywords: ['_ALPHAPREMULTIPLY_ON'] } }, focus);
+    assert.equal(ice.defines.SCENE_BLEND, undefined);
+    assert.equal(cutout.defines.SCENE_BLEND, undefined);
+    assert.equal(ice.transparent, false);
+    assert.equal(cutout.transparent, false);
+    assert.equal(ice.uniforms.uCutoff.value, 0, 'opaque does not discard a zero albedo alpha');
+    assert.equal(cutout.uniforms.uCutoff.value, 0.5);
+    assert.equal(blend.defines.SCENE_BLEND, 1);
+    assert.equal(premul.defines.SCENE_BLEND, 1);
+    assert.equal(blend.transparent, true);
+    assert.equal(premul.transparent, true);
+    const src = ice.fragmentShader;
+    assert.equal(src, cutout.fragmentShader);
+    assert.equal(src, blend.fragmentShader);
+    assert.ok(src.includes('float outAlpha = 1.0;'));
+    assert.ok(src.includes('#ifdef SCENE_BLEND'));
+    assert.ok(src.includes('outAlpha = a.a;'));
+    assert.ok(src.includes('gl_FragColor = vec4(c * focusMask(vWorld.xy), outAlpha);'));
+    assert.ok(!src.includes('gl_FragColor = vec4(c * focusMask(vWorld.xy), a.a);'));
+    const discardAt = src.indexOf('if (a.a < uCutoff) discard;');
+    const writeAt = src.indexOf('float outAlpha = 1.0;');
+    assert.ok(discardAt >= 0 && discardAt < writeAt, 'cutout still discards before the opaque write');
   });
 
   test('sceneMaterial: display-space tint, lightmap range by encoding, key light, cutoff; unlit fallback without a lightmap page', () => {
@@ -760,6 +991,70 @@ describe('BoardScene with an official scene (stub renderer)', () => {
     board.destroy();
   });
 
+  test('a disabled group is never drawn, including when its centre lies in the boss field (#918)', () => {
+    const board = new BoardScene(THREE, fakePack(), { renderer: stubRenderer() });
+    const { doc, bin } = fakeScene([
+      { material: 'M', x0: 9, y0: 15 },
+      { material: 'M', x0: 0, y0: 0, group: 'inactive' },
+      { material: 'M', x0: 10, y0: 3, group: 'HIDDEN@3' },
+    ]);
+    const chunks = parseSceneChunks(doc, bin);
+    board.setScenePack(stage.id, { key: 'inactive', stage: stage.id, doc, chunks, groups: sceneGroupRects(chunks), images: { tex: {}, lm: [] } });
+    board.setStage(stage);
+    const xsOf = () => sceneMeshes(board).flatMap((m) => {
+      const a = m.geometry.getAttribute('position').array;
+      const out = [];
+      for (let i = 0; i < a.length; i += 3) out.push(a[i]);
+      return out;
+    });
+    assert.ok(xsOf().includes(9) && !xsOf().includes(0), 'normal / prep: the base, not the disabled quad');
+    board.setArea(AREAS.boss);
+    const boss = xsOf();
+    assert.ok(boss.includes(9) && boss.includes(11) && !boss.includes(0), 'boss: base and HIDDEN@3, not the disabled quad');
+    board.setArea(AREAS.unite);
+    assert.ok(xsOf().includes(9) && !xsOf().includes(0) && !xsOf().includes(11), '联防: the disabled quad stays off');
+    board.destroy();
+  });
+
+  test('a 规程 stage names scene/<id>, and a missing group keeps the metal board', async () => {
+    assert.equal(sceneGroup('act3autochess_m01'), 'scene/act3autochess_m01');
+    resetBoardPack();
+    const store = { local: async () => ({}), localUrl: () => null, image: async () => ({ width: 1, height: 1 }) };
+    assert.equal(await sceneListed(store, 'act3autochess_m01'), false);
+    assert.equal(await loadScenePack(store, 'act3autochess_m01'), null);
+    resetBoardPack();
+  });
+
+  test('规程 field groups follow the built areas; the hand and the pen stay on', () => {
+    const board = new BoardScene(THREE, fakePack(), { renderer: stubRenderer() });
+    const { doc, bin } = fakeScene([
+      { material: 'M', x0: 2, y0: 7 },                          // hand, always drawn
+      { material: 'M', x0: 8, y0: 15 },                         // preview pen, always drawn
+      { material: 'M', x0: 4, y0: 9, group: 'HIDDEN@1' },       // left road
+      { material: 'M', x0: 16, y0: 9, group: 'HIDDEN@2' },      // right road
+      { material: 'M', x0: 10, y0: 2, group: 'HIDDEN@3' },      // boss field
+    ]);
+    const chunks = parseSceneChunks(doc, bin);
+    board.setScenePack(stage.id, { key: 'reg-areas', stage: stage.id, doc, chunks, groups: sceneGroupRects(chunks), images: { tex: {}, lm: [] } });
+    board.setStage(stage);
+    const xsOf = () => sceneMeshes(board).flatMap((m) => {
+      const a = m.geometry.getAttribute('position').array;
+      const out = [];
+      for (let i = 0; i < a.length; i += 3) out.push(a[i]);
+      return out;
+    });
+    const has = (xs, ...want) => want.every((x) => xs.includes(x));
+    const normal = xsOf();
+    assert.ok(has(normal, 2, 8, 4) && !has(normal, 16) && !has(normal, 10), 'normal: hand, pen, left road');
+    board.setArea(AREAS.unite);
+    const unite = xsOf();
+    assert.ok(has(unite, 2, 8, 4, 16) && !has(unite, 10), '联防: both road halves');
+    board.setArea(AREAS.boss);
+    const boss = xsOf();
+    assert.ok(has(boss, 2, 8, 10) && !has(boss, 4) && !has(boss, 16), 'boss: the boss field, hand and pen stay');
+    board.destroy();
+  });
+
   test('the scene\'s fields follow the built areas; materials and textures are reused across rebuilds', () => {
     const board = new BoardScene(THREE, fakePack(), { renderer: stubRenderer() });
     const pack = fakeScenePack();
@@ -984,7 +1279,11 @@ describe('extracted scenes (when scene bundles were extracted here)', { skip: !O
       assert.equal(doc.binBytes, bin.length);
       const chunks = parseSceneChunks(doc, bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length));
       assert.ok(chunks && chunks.length === doc.chunks.length && chunks.length > 0);
-      assert.ok(chunks.some((c) => !c.group), 'a base part');
+      // a 规程 scene (layout 'pieces') is its three prefabs whole, each one group, plus the official device models it
+      // carries (doc.deviceModels: 盐坨子炮's mesh, board3d/scene.js — PR #986); another scene has a base part
+      const deviceGroups = new Set(Object.values(doc.deviceModels || {}));
+      if (doc.layout === 'pieces') assert.ok(chunks.every((c) => doc.pieceGrid?.[c.group] || deviceGroups.has(c.group)), 'every chunk in a piece or a listed device model');
+      else assert.ok(chunks.some((c) => !c.group), 'a base part');
       for (const c of chunks) {
         let max = 0;
         for (const i of c.index) if (i > max) max = i;
@@ -1015,13 +1314,18 @@ describe('extracted scenes (when scene bundles were extracted here)', { skip: !O
       const bin = readFileSync(file(groups[g].bin.path));
       const chunks = parseSceneChunks(doc, bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length));
       const rects = sceneGroupRects(chunks);
-      const stage = stages[doc.stage];
+      const stage = allStages[doc.stage];
       const board = new BoardScene(THREE, fakePack(), { renderer: stubRenderer() });
       board.setScenePack(doc.stage, { key: g, stage: doc.stage, doc, chunks, groups: rects, images: { tex: {}, lm: [] } });
+      // 规程: each view draws the stage of its piece (render/arenaView.js), and that piece's group alone
+      const pieces = doc.layout === 'pieces';
       board.setStage(stage);
+      if (pieces) assert.equal(sceneMeshes(board).length, 0, `${doc.stage}: the composed stage does not draw a pieces scene`);
       for (const [name, area] of views) {
         board.setArea(area);
-        const shown = chunks.filter((c) => !c.group || sceneGroupVisible(rects[c.group], area));
+        if (pieces) board.setStage(arenaField(stage, name));
+        const piece = pieces ? board.stage.scenePiece : null;
+        const shown = chunks.filter((c) => (piece ? c.group === piece.group : sceneGroupVisible(c.group ? rects[c.group] : null, area, c.group)));
         const keys = new Set(shown.map((c) => sceneMaterialKey(c, doc.materials[c.material])));
         const meshes = sceneMeshes(board);
         assert.equal(meshes.length, keys.size, `${doc.stage} ${name}: ${shown.length} chunks → ${keys.size} meshes`);
@@ -1037,4 +1341,94 @@ describe('extracted scenes (when scene bundles were extracted here)', { skip: !O
       board.destroy();
     }
   });
+});
+
+
+test('native terrain depth uses finite MapSettings highland height and ignores malformed objects', { skip: !HAS_PIL && 'no Pillow' }, () => {
+  const out = py(`import regulation_scenes as rs
+from types import SimpleNamespace as N
+class Obj:
+    type = N(name='MonoBehaviour')
+    def __init__(self, tree): self.tree = tree
+    def read_typetree(self): return self.tree
+values = [None, True, -1, 5, float('inf'), 0.4, 0]
+results = [rs.tile_depth_height([Obj({'_mapSettings': {'highlandHeight': v}})]) for v in values]
+results.append(rs.tile_depth_height([Obj({'_mapSettings': None}), Obj({'_mapSettings': {'highlandHeight': 0.4}})]))
+print(json.dumps(results))`);
+  assert.deepEqual(out, [null, null, null, null, null, 0.4, 0, 0.4]);
+});
+
+
+test('terrain fallback visibility is safe before the first board build and restores missing effects', () => {
+  const board = Object.create(BoardScene.prototype);
+  assert.doesNotThrow(() => board.setNativeTerrain(new Set()));
+  board.meshes = {duelGrass:{visible:true}, infection:{visible:true}, mire:{visible:true}};
+  board.setNativeTerrain(new Set(['w', 'i']));
+  assert.equal(board.meshes.duelGrass.visible,false);
+  assert.equal(board.meshes.infection.visible,false);
+  assert.equal(board.meshes.mire.visible,true);
+  board.setNativeTerrain(new Set());
+  assert.ok(Object.values(board.meshes).every(m=>m.visible));
+});
+
+test('MAP10 runtime cannon reuses native geometry, replaces the static mesh and releases its GPU resources', () => {
+  const stage = JSON.parse(
+    readFileSync(path.join(ROOT, 'data/versions/act3autochess-v3_1/stages.json')),
+  ).act3autochess_m10;
+  const { doc, bin } = fakeScene([
+    { material: 'MT_trap_196_cnnon', group: 'device:trap_196_cnnon', x0: 0, y0: 0, z: 0.7 },
+  ]);
+  doc.layout = 'pieces';
+  doc.deviceModels = { trap_196_cnnon: 'device:trap_196_cnnon' };
+  doc.materials.MT_trap_196_cnnon = {
+    shader: 'Torappu/Scene/Trap/Shadow-Standard',
+    map: 'TX_A',
+    colors: {},
+    floats: {},
+    textures: {},
+  };
+  const chunks = parseSceneChunks(doc, bin);
+  const pack = {
+    key: 'cannon',
+    doc,
+    chunks,
+    groups: sceneGroupRects(chunks),
+    images: { tex: { TX_A: { width: 4, height: 4 } }, lm: [] },
+  };
+  const board = new BoardScene(THREE, fakePack(), { renderer: stubRenderer() });
+  board.setScenePack(stage.id, pack);
+  board.setStage(arenaField(stage, 'normal'));
+  try {
+    const before = chunks[0].position.slice(),
+      model = board.cannonModel();
+    assert.deepEqual([...model.chunk.position.slice(0, 3)], [0, 0, Math.fround(0.7)]);
+    assert.deepEqual(chunks[0].position, before, 'shared scene vertices are immutable');
+    assert.equal(board.prepCannons.length, 1);
+    board.setBattleRect({ r0: 9, r1: 12, c0: 2, c1: 10 });
+    assert.equal(board.prepCannons.length, 0, 'runtime replaces the static cannon');
+    const h = board.createDevice({ cannon: true });
+    assert.equal(h.native, true);
+    h.update(null, { x: 6, y: 13, z: 0.675, height: model.height, alpha: 1 });
+    const mesh = board.dynamic.children.find(m => m.geometry?.getAttribute('position')?.count === 4);
+    assert.ok(mesh);
+    assert.deepEqual(mesh.position.toArray(), [6, 13, 0.675]);
+    let geomDisposed = false,
+      matDisposed = false;
+    mesh.geometry.addEventListener('dispose', () => {
+      geomDisposed = true;
+    });
+    mesh.material.addEventListener('dispose', () => {
+      matDisposed = true;
+    });
+    board.setBattleRect(null);
+    assert.equal(board.prepCannons.length, 1, 'prep restores static model');
+    assert.equal(h.destroyed, false, 'scene rebuild leaves live handle owned by DeviceView');
+    h.destroy();
+    h.destroy();
+    assert.equal(geomDisposed, true);
+    assert.equal(matDisposed, true);
+    assert.equal(board.devices.has(h), false);
+  } finally {
+    board.destroy();
+  }
 });
