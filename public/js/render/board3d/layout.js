@@ -207,6 +207,7 @@ export function classifyStage(stage, area = null) {
       case 'E': t.surf = 'ringHatch'; break;
       case 'I': case 'O': t.surf = 'lift'; t.rot = t.glyph === 'O' ? 180 : 0; break;
       case 'g': t.surf = 'slats'; t.tint = [0.72, 0.76, 0.78]; break;
+      case 'w': t.surf = 'concrete'; t.tint = [0.55, 0.85, 0.85]; break;
       case 'm': t.rot = (h % 4) * 90; t.tint = [0.78, 0.8, 0.7]; break;
       case 'i': t.rot = (h % 4) * 90; t.tint = [0.95, 0.88, 0.86]; break;
       case 'd': t.surf = 'concrete'; t.tint = [0.35, 0.42, 0.46]; break;
@@ -339,7 +340,7 @@ export function buildBoard(stage, opts = {}) {
   const topZ = (t) => (t.glyph === 'd' ? -BASIN : t.h);
   const board = new Geom(), decal = new Geom(), pipe = new Geom(), glass = new Geom();
   const raised = new Geom(), raisedDecal = new Geom();
-  const gates = [], terrain = { water: [], mire: [], smog: [], infection: [] };
+  const gates = [], terrain = { water: [], mire: [], smog: [], infection: [], duelGrass: [] };
   // S / E gates come from the whole grid, not from the drawn tiles: the enemy half's start gate sits outside the
   // current area and the `t.drawn` filter below would drop it, so watching one half lost the other side's red gate.
   // A boss field is framed on its own arena, where the other gates would sit on top of the arena's own, so there
@@ -407,6 +408,16 @@ export function buildBoard(stage, opts = {}) {
       case 'd': terrain.water.push([r, c]); break;
       case 'm': terrain.mire.push([r, c]); break;
       case 'g': terrain.smog.push([r, c]); break;
+      case 'w': {
+        // Distinct tinted tile plus a thin concealment frame; never fall back to a non-deployable floor glyph.
+        terrain.duelGrass.push([r, c]);
+        const a = 0.43, b = 0.405, z = zt + 0.006;
+        const uv = surfaceUV(UVT.concrete);
+        for (const [x0, x1, y0, y1] of [[-a, a, -a, -b], [-a, a, b, a], [-a, -b, -b, b], [b, a, -b, b]]) {
+          decal.quad([[c + x0, r + y0, z], [c + x1, r + y0, z], [c + x1, r + y1, z], [c + x0, r + y1, z]], uv, [0, 0, 1], [1, 0.23, 0.27]);
+        }
+        break;
+      }
       case 'i': terrain.infection.push([r, c]); break;
       default: break;
     }
@@ -517,7 +528,7 @@ export function tube(g, a, b, rad, seg = 8, col = [1, 1, 1]) {
 
 // ---- devices ----------------------------------------------------------------------------------------------------
 
-const DEVICE_KINDS = new Set(['crate', 'platform', 'mound', 'blower', 'turret', 'waterPlatform', 'bush', 'sealedFloor']);
+const DEVICE_KINDS = new Set(['crate', 'platform', 'mound', 'blower', 'turret', 'waterPlatform', 'bush', 'sealedFloor', 'cannon']);
 
 /**
  * Active stage devices standing on drawn tiles: `{ kind, r, c, dir, z0, key, alias, rangeTiles }`. Every visible
@@ -546,18 +557,24 @@ export function stageDevices(stage, grid) {
 /** Device heights on their tile (platform tops are standing surfaces: tiles.js heightAt adds them). */
 export const DEVICE_H = Object.freeze({ platform: TILE_H.platform, sealedFloor: 0.05, waterPlatform: 0.2 });
 
-/** `foot` lowers the side faces' bottom (the scene-board copy reaches under an official scene's ground). */
+/**
+ * `foot` lowers the side faces' bottom (the scene-board copy reaches under an official scene's ground). The top stays
+ * at the tile's standing height + the device height (tiles.js heightAt); the sides start at the floor actually drawn
+ * under the slab: a deep-sea basin ('d', the 特制水上平台 of 战场#05) is sunk BASIN below the ground, and sides
+ * starting at the ground left a slit over the water (z −0.035) under every water platform.
+ */
 function slabDevice(board, decal, UVT, d, grid, foot = 0) {
   const size = d.kind === 'sealedFloor' ? 0.92 : 0.94;
   const h = DEVICE_H[d.kind] || 0.2;
-  const zt = grid[d.r][d.c].h + h, z0 = grid[d.r][d.c].h - foot;
+  const t = grid[d.r][d.c];
+  const zt = t.h + h, z0 = (t.glyph === 'd' ? Math.min(t.h, -BASIN) : t.h) - foot;
   const a = size / 2, x0 = d.c - a, x1 = d.c + a, y0 = d.r - a, y1 = d.r + a;
   const topSurf = d.kind === 'sealedFloor' ? null : UVT.plateS;
   if (topSurf) board.quad([[x0, y0, zt], [x1, y0, zt], [x1, y1, zt], [x0, y1, zt]], surfaceUV(topSurf), [0, 0, 1], [1.02, 1.02, 1.02]);
   else decal.quad([[x0, y0, zt], [x1, y0, zt], [x1, y1, zt], [x0, y1, zt]], surfaceUV(UVT.hazardX), [0, 0, 1], [1, 1, 1]);
   const side = UVT.graySide;
   for (const dir of ['S', 'E', 'N', 'W']) {
-    const uv = surfaceUV(side, sideRect(side, size, h + foot));
+    const uv = surfaceUV(side, sideRect(side, size, zt - z0));
     board.quad(sideCorners(dir, x0, x1, y0, y1, z0, zt), uv, NRM[dir], [[0.5, 0.53, 0.56], [0.5, 0.53, 0.56], [0.85, 0.88, 0.9], [0.85, 0.88, 0.9]]);
   }
 }

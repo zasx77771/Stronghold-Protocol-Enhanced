@@ -82,8 +82,18 @@ const notScaled = (selector) => NOT_SCALED.some((re) => re.test(selector));
  * Whole stylesheets a later pass owns: the shop bar's fixed cards (their height feeds the prep camera's HUD band,
  * ui/fieldHost.js HUD_REM), and the 干员调配 / 统计 screens, whose text is already px-floored (`max(.15rem, 11px)`) and
  * therefore readable on a phone as it is. Scaling them is step 2/3 of the change, not a forgotten line.
+ *
+ * The canvas shop (screens/game-shop-canvas.css) is the same in-match HUD chrome: the WebGL shop is laid out on the
+ * official theme's fixed 1920×372 canvas and scaled by its own unitCss (ui/shop/scene.js resize), not by `--t`; the
+ * canvas and its hotspots sit in that same scaled space, so a 文字大小 step would have to move the prefab layout
+ * itself. Same exclusion as game-shop.css.
  */
-const NOT_SCALED_FILES = [`${CSS}/screens/game-shop.css`, `${CSS}/screens/loadout.css`, `${CSS}/screens/stats.css`];
+const NOT_SCALED_FILES = [
+  `${CSS}/screens/game-shop.css`,
+  `${CSS}/screens/game-shop-canvas.css`,
+  `${CSS}/screens/loadout.css`,
+  `${CSS}/screens/stats.css`,
+];
 
 /** A font-size value that is neither scaled nor an exclusion: a plain `rem`, or `max(<rem>, …)`. */
 function plainRem(value) {
@@ -216,7 +226,7 @@ describe('文字大小: the CSS text root', () => {
     const samples = [
       ['components.css', /\.btn \{[^}]*font-size: calc\(\.18 \* var\(--t\)\)/s],
       ['screens/game.css', /\.set-row__label \{[^}]*font-size: calc\(\.18 \* var\(--t\)\)/s],
-      ['screens/game-panels.css', /\.dtext \{ font-size: calc\(\.15 \* var\(--t\)\); line-height: 1\.65;/],
+      ['screens/game-panels.css', /\.dtext \{ font-size: max\(calc\(\.15 \* var\(--t\)\), 12px\); line-height: 1\.65;/],
       ['screens/guide.css', /\.guide__tips li \{ font-size: calc\(\.18 \* var\(--t\)\)/],
       ['screens/lobby.css', /\.pcard__desc \{[^}]*font-size: calc\(\.16 \* var\(--t\)\)/],
     ];
@@ -251,7 +261,7 @@ describe('文字大小: the CSS text root', () => {
       ['screens/game-panels.css', /\.spcard__desc \{ flex: none; font-size: \.2rem/, '.spcard__desc (7 clamped lines)'],
       ['screens/game-panels.css', /\.dhp span \{[^}]*font-size: \.12rem/, '.dhp span (a fixed-height HP bar)'],
       ['screens/game-shop.css', /\.scard__name \{[^}]*font-size: \.19rem/, 'the shop card'],
-      ['screens/game.css', /\.bslot \.bond__name \{[^}]*font-size: \.14rem/, 'the bond strip'],
+      ['screens/bond.css', /\.bslot \.bond__name \{[^}]*font-size: \.14rem/, 'the bond strip'],
       ['screens/game.css', /\.bossbar__txt \{[^}]*font-size: \.14rem/, 'the boss bar'],
       ['screens/game.css', /\.lp--md \{ font-size: \.24rem; \}/, 'the top bar LP'],
       ['screens/game.css', /\.sp-coarse \.set-diag__text \{ font-size: 16px; \}/, 'the 16 px iOS-zoom guard'],

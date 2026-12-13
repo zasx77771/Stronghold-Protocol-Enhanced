@@ -8,8 +8,22 @@
   position: absolute; right: .26rem; bottom: .2rem;
   display: flex; flex-direction: column; align-items: flex-end; gap: .1rem;
   animation: shop-up var(--t-slow) var(--ease-out);
+  transition: transform 140ms var(--ease-out);
+  transform-origin: bottom right;
 }
 @keyframes shop-up { from { opacity: 0; transform: translateY(.3rem); } }
+/* The official shop background behind both shops (§37.238; ui/shopBar.js ShopBackdrop, ui/regHud.js regShopBackdropModel):
+   the face pack's full-width bottom shadow and its corner decorations. A sibling before the shop in the HUD, so the deploy
+   fold's scale on the shop leaves it whole; behind every HUD control (z-index -1 in the HUD's stacking context, still over
+   the field); out to the screen's edges past the safe-area insets. Its layers sit on the bottom edge. */
+.gm__hud > .shopbg {
+  position: absolute; z-index: -1; pointer-events: none; overflow: hidden;
+  top: calc(-1 * var(--sa-t, 0px)); right: calc(-1 * var(--sa-r, 0px)); bottom: calc(-1 * var(--sa-b, 0px)); left: calc(-1 * var(--sa-l, 0px));
+  animation: shopbg-in var(--t-slow) var(--ease-out);
+}
+.shopbg__layer { position: absolute; display: block; pointer-events: none; }
+.shopbg__layer > i { position: absolute; inset: 0; display: block; background-position: center; background-repeat: no-repeat; background-size: 100% 100%; }
+@keyframes shopbg-in { from { opacity: 0; } }
 /* Official layout (research 06 §11.2 / D3): "剩余可放置角色: N" on its own line, right-aligned ABOVE [冻结] [刷新]. On one
    line the block reached over the bench's last pads (整备区 slot 9 at 16:9 under the official shop camera). Only the
    bar's parts take the pointer: its box spans the empty space left of the tools, which used to swallow drags and taps
@@ -19,18 +33,18 @@
 .shopbar__tools { display: grid; grid-template-columns: auto auto; justify-content: end; align-items: center; gap: .06rem .12rem; }
 .shopbar__remain {
   grid-column: 1 / -1; justify-self: end; pointer-events: none;
-  font-size: .16rem; color: var(--text-md); padding: .04rem .14rem; background: rgba(8, 11, 10, .78);
+  font-size: .16rem; color: var(--text-md); padding: .04rem .14rem; background: rgba(8, 11, 10, .78); background: color-mix(in srgb, var(--bg-ink) 78%, transparent);
   border-left: 3px solid var(--mint-500);
 }
 .shopbar__remain b { color: var(--mint-400); font-size: .2rem; margin-left: .04rem; }
 .toolbtn {
   --tb: var(--ice);
   display: flex; align-items: center; gap: .08rem; height: .48rem; padding: 0 .14rem 0 .08rem;
-  background: rgba(8, 11, 10, .9); border: 2px solid var(--tb); color: var(--tb); font-size: .19rem; font-weight: 700; letter-spacing: .1em;
+  background: rgba(8, 11, 10, .90); background: color-mix(in srgb, var(--bg-ink) 90%, transparent); border: 2px solid var(--tb); color: var(--tb); font-size: .19rem; font-weight: 700; letter-spacing: .1em;
   box-shadow: 0 .04rem .14rem rgba(0, 0, 0, .45);
   transition: background var(--t-fast), box-shadow var(--t-fast), transform var(--t-fast);
 }
-.toolbtn:hover:not(:disabled) { background: rgba(8, 11, 10, .9); background: color-mix(in srgb, var(--tb) 16%, rgba(8, 11, 10, .9)); box-shadow: 0 0 .18rem transparent; box-shadow: 0 0 .18rem color-mix(in srgb, var(--tb) 40%, transparent); }
+.toolbtn:hover:not(:disabled) { background: rgba(8, 11, 10, .90); background: color-mix(in srgb, var(--bg-ink) 90%, transparent); background: color-mix(in srgb, var(--tb) 16%, color-mix(in srgb, var(--bg-ink) 90%, transparent)); box-shadow: 0 0 .18rem transparent; box-shadow: 0 0 .18rem color-mix(in srgb, var(--tb) 40%, transparent); }
 .toolbtn:active:not(:disabled) { transform: translateY(1px); }
 .toolbtn:disabled { --tb: var(--line-3); color: var(--text-dim); cursor: not-allowed; }
 .toolbtn__img { width: .34rem; height: .34rem; object-fit: contain; }
@@ -45,7 +59,7 @@
 
 .shopbar__row {
   position: relative; display: flex; align-items: stretch; gap: .08rem; padding: .1rem;
-  background: linear-gradient(180deg, rgba(14, 19, 17, .94), rgba(8, 11, 10, .97));
+  background: linear-gradient(180deg, rgba(14, 19, 17, .94), rgba(8, 11, 10, .97)); background: linear-gradient(180deg, rgba(14, 19, 17, .94), color-mix(in srgb, var(--bg-ink) 97%, transparent));
   border: 1px solid var(--line-2); border-top: 2px solid var(--mint-700);
   box-shadow: 0 -.04rem .3rem rgba(0, 0, 0, .55);
 }
@@ -68,6 +82,9 @@
 .lvcard:hover:not(.is-disabled) { filter: brightness(1.08); }
 .lvcard:active:not(.is-disabled) { transform: translateY(1px); }
 .lvcard__price { position: absolute; top: .08rem; left: 50%; transform: translateX(-50%); }
+/* The level sprite of a theme / the 规程 pack (shop_level_N, 「LEVEL」 and the numeral): shown only when one is set. */
+.lvcard__plate { display: none; position: absolute; left: 50%; top: 46%; width: 1rem; height: 1rem; transform: translate(-50%, -50%);
+  background-position: center; background-size: contain; background-repeat: no-repeat; pointer-events: none; }
 .lvcard__frame { position: relative; display: flex; flex-direction: column; align-items: center; padding: .04rem .16rem .02rem; border: 2px solid rgba(6, 17, 13, .75); }
 .lvcard__frame::before, .lvcard__frame::after { content: ''; position: absolute; width: .1rem; height: .1rem; border: 2px solid var(--text-on-mint); }
 .lvcard__frame::before { left: -.06rem; top: -.06rem; border-right: 0; border-bottom: 0; }
@@ -79,7 +96,7 @@
 .lvcard.is-disabled { background: linear-gradient(180deg, #3a4a44, #2a3531); color: #8fa59c; cursor: not-allowed; }
 .lvcard.is-disabled .lvcard__frame { border-color: rgba(143, 165, 156, .5); }
 .lvcard.is-disabled .lvcard__frame::before, .lvcard.is-disabled .lvcard__frame::after { border-color: #8fa59c; }
-.lvcard.is-max { background: linear-gradient(180deg, #d9b24a, #a07a1c); color: #1d1400; cursor: default; filter: none; }
+.lvcard.is-max { background: linear-gradient(180deg, #d9b24a, #a07a1c); color: #1d1400; cursor: var(--sp-cursor-default, default); filter: none; }
 
 /* ---- operator / item card ---- */
 /* A tap anywhere on a card is the card's tap (no ⓘ corner — user playtest #6 item 10); the 确认购买 strip takes no
@@ -89,7 +106,7 @@
   --tc: var(--tier-1);
   position: relative; width: 1.56rem; height: 2.24rem; padding: 0; overflow: hidden; text-align: left;
   display: flex; flex-direction: column; justify-content: flex-end;
-  background: #151a18; border: 1px solid rgba(78, 216, 175, .35);
+  background: #151a18; border: 1px solid rgba(78, 216, 175, .35); border: 1px solid color-mix(in srgb, var(--mint-500) 35%, transparent);
   transition: transform var(--t-fast) var(--ease-out), border-color var(--t-fast), box-shadow var(--t-fast);
 }
 .scard--t1 { --tc: var(--tier-1); } .scard--t2 { --tc: var(--tier-2); } .scard--t3 { --tc: var(--tier-3); }
@@ -109,7 +126,7 @@
 .scard__pips { display: flex; gap: .03rem; padding: .03rem .04rem; background: rgba(0, 0, 0, .6); }
 .scard__pips i { width: .07rem; height: .07rem; border: 1px solid var(--gold); transform: rotate(45deg); }
 .scard__pips i.on { background: var(--gold); }
-.scard__body { position: relative; z-index: 2; display: flex; flex-direction: column; gap: .03rem; padding: .3rem .08rem .08rem; background: linear-gradient(0deg, rgba(8, 11, 10, .98) 60%, transparent); }
+.scard__body { position: relative; z-index: 2; display: flex; flex-direction: column; gap: .03rem; padding: .3rem .08rem .08rem; background: linear-gradient(0deg, rgba(8, 11, 10, .98) 60%, transparent); background: linear-gradient(0deg, color-mix(in srgb, var(--bg-ink) 98%, transparent) 60%, transparent); }
 /* the loadout's skill (DESIGN §16) above the name; mint frame = not the default skill */
 .scard__skill { position: absolute; right: .07rem; top: -.02rem; width: .3rem; height: .3rem; display: grid; place-items: center;
   background: #0a0d0c; border: 1px solid var(--line-3); box-shadow: 0 1px 3px rgba(0, 0, 0, .8); }
@@ -117,7 +134,7 @@
 .scard__skill .icon { width: .18rem; height: .18rem; color: var(--gold); }
 /* a chosen skill without an icon in the asset manifest: its slot letter */
 .scard__sglyph { font-family: var(--font-display); font-size: .13rem; font-weight: 700; letter-spacing: .02em; color: var(--mint-400); }
-.scard__skill.is-custom { border-color: var(--mint-400); box-shadow: 0 0 0 1px var(--mint-500), 0 0 .08rem rgba(23, 249, 183, .5); }
+.scard__skill.is-custom { border-color: var(--mint-400); box-shadow: 0 0 0 1px var(--mint-500), 0 0 .08rem rgba(23, 249, 183, .50); box-shadow: 0 0 0 1px var(--mint-500), 0 0 .08rem color-mix(in srgb, var(--mint-glow) 50%, transparent); }
 .scard__skill.is-custom::after { content: ''; position: absolute; right: -.04rem; top: -.04rem; width: .08rem; height: .08rem; background: var(--mint-400); transform: rotate(45deg); }
 .scard__mod { position: absolute; right: 100%; bottom: 0; margin-right: .03rem; display: flex; align-items: center; gap: .02rem; font-family: var(--font-display); font-size: .1rem; line-height: 1.4; padding: 0 .04rem; background: rgba(0, 0, 0, .75); color: var(--gold-2); white-space: nowrap; }
 /* the official module type icon (local-client art, DESIGN §13); the type text stays beside it */
@@ -129,6 +146,21 @@
 .scard__bond.is-off { color: var(--text-dim); text-decoration: line-through; text-decoration-color: rgba(255, 84, 84, .6); } /* the mode never activates it (标准) */
 .scard__class { display: flex; align-items: center; gap: .05rem; font-size: .13rem; color: var(--text-lo); }
 .scard__prof { width: .18rem; height: .18rem; object-fit: contain; opacity: .85; }
+/* An operator the player already holds (ui/shopBar.js `repeat`, §37.201): the official card's repeated-operator effect —
+   autochess_shop_card_item _repeatedFxNode (state_fx_triple), whose loop_triple clip fades its outline in to .8 and its
+   flow layer to .55 over a third of a second: the client's white frame_outline (ui/battle) in the theme's light colour, a
+   breathing glow rising from the bottom. [ASSUMED] the tint and the flow's motion (no recording frame shows it close up). */
+.scard__repeat { position: absolute; inset: -1px; z-index: 4; pointer-events: none; --repeat-c: var(--sp-c-skin-light, #ffe9a6);
+  box-shadow: inset 0 0 0 2px var(--repeat-c), 0 0 .12rem var(--repeat-c); opacity: .8; animation: scard-repeat-in .33s ease-out both; }
+.scard__repeat.has-art { box-shadow: 0 0 .1rem var(--repeat-c); background: var(--repeat-c);
+  -webkit-mask: var(--repeat-art) center / 100% 100% no-repeat; mask: var(--repeat-art) center / 100% 100% no-repeat; }
+.scard__repeatglow { position: absolute; left: 0; right: 0; bottom: 0; height: 60%; z-index: 4; pointer-events: none; --repeat-c: var(--sp-c-skin-light, #ffe9a6);
+  background: linear-gradient(0deg, rgba(255, 233, 166, .34), transparent);
+  background: linear-gradient(0deg, color-mix(in srgb, var(--repeat-c) 34%, transparent), transparent); animation: scard-repeat-flow 2.5s ease-in-out infinite; }
+.scard.is-repeat .scard__art { filter: brightness(1.06); }
+@keyframes scard-repeat-in { from { opacity: 0; } }
+@keyframes scard-repeat-flow { 0%, 100% { opacity: .35; } 50% { opacity: .62; } }
+@media (prefers-reduced-motion: reduce) { .scard__repeat, .scard__repeatglow { animation: none; } }
 .scard__mergetag { position: absolute; z-index: 3; right: 0; top: .38rem; font-size: .12rem; font-weight: 700; padding: .01rem .06rem; background: var(--gold); color: #1d1400; letter-spacing: .08em; }
 /* 0.2.0 补位: a chess the player does not own shows its stand-in (ui/shopBar.js ChessCard) — a small 「替补」 mark */
 .scard__standin { position: absolute; z-index: 3; left: 0; top: .38rem; max-width: calc(100% - .1rem); font-size: max(.11rem, 8px); font-weight: 700; line-height: 1.4;
@@ -137,7 +169,7 @@
 /* 0.2.0 自选编队: a DIY slot the player filled — the card is its operator, only in this player's shop (ui/shopBar.js) */
 .scard__diy { position: absolute; z-index: 3; left: 0; top: .38rem; font-size: .12rem; font-weight: 700; padding: .01rem .06rem;
   background: var(--mint-500); color: var(--text-on-mint); letter-spacing: .08em; white-space: nowrap; box-shadow: 0 1px 3px rgba(0, 0, 0, .6); }
-.scard:not(.is-disabled):not(.scard--sold):hover { transform: translateY(-.08rem); border-color: var(--mint-400); box-shadow: 0 0 0 1px var(--mint-400), 0 .1rem .24rem rgba(23, 249, 183, .22); }
+.scard:not(.is-disabled):not(.scard--sold):hover { transform: translateY(-.08rem); border-color: var(--mint-400); box-shadow: 0 0 0 1px var(--mint-400), 0 .1rem .24rem rgba(23, 249, 183, .22); box-shadow: 0 0 0 1px var(--mint-400), 0 .1rem .24rem color-mix(in srgb, var(--mint-glow) 22%, transparent); }
 .scard:not(.is-disabled):not(.scard--sold):active { transform: translateY(-.04rem); }
 .scard.is-disabled { cursor: not-allowed; }
 .shopbar.is-locked .scard:not(.scard--sold) { cursor: help; } /* not editable: a tap opens the detail */
@@ -154,11 +186,23 @@
 .scard__itemart img { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 .04rem .08rem #000); }
 .scard__itemart .icon { width: .6rem; height: .6rem; color: var(--gold-2); }
 .scard__idesc { font-size: .12rem; line-height: 1.45; color: var(--text-lo); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.scard--sold { background: repeating-linear-gradient(135deg, rgba(255, 255, 255, .02) 0 .08rem, transparent .08rem .16rem), rgba(8, 11, 10, .75); border: 1px dashed var(--line-2); justify-content: center; align-items: center; }
+.scard--sold { background: repeating-linear-gradient(135deg, rgba(255, 255, 255, .02) 0 .08rem, transparent .08rem .16rem), rgba(8, 11, 10, .75); background: repeating-linear-gradient(135deg, rgba(255, 255, 255, .02) 0 .08rem, transparent .08rem .16rem), color-mix(in srgb, var(--bg-ink) 75%, transparent); border: 1px dashed var(--line-2); justify-content: center; align-items: center; }
 .scard__soldtxt { display: flex; flex-direction: column; align-items: center; gap: .02rem; font-size: .16rem; color: var(--text-dim); }
 /* a slot the 调度中心's upgrade opened and nothing filled yet (ui/shopBar.js EmptyCard, also .scard--sold): the bare frame — no hatching,
    no SOLD OUT text */
-.scard--sold.scard--empty { background: rgba(8, 11, 10, .4); border-color: var(--line); }
+.scard--sold.scard--empty { background: rgba(8, 11, 10, .40); background: color-mix(in srgb, var(--bg-ink) 40%, transparent); border-color: var(--line); }
+/* The official empty card on a 盟约 card (§37.238, ui/shopBar.js EmptyArt): the official card's box keeps its proportions,
+   as wide as the card and centred, the empty card on it as on a 规程 card; our hatching, dashed frame and SOLD OUT text
+   step aside. */
+.scard.scard--vacant.has-empty-art:not(.scard--reg) { background: none; border-color: transparent; overflow: visible; }
+.scard.scard--vacant.has-empty-art:not(.scard--reg) > .scard__soldtxt { display: none; }
+.scard__emptybox { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); display: block; pointer-events: none; }
+.scard__emptybox > .scard__prefab-layer { position: absolute; display: block; pointer-events: none; }
+.scard__emptybox > .scard__prefab-layer > i { position: absolute; inset: 0; display: block; background-position: center; background-repeat: no-repeat; background-size: 100% 100%; }
+/* A 盟约 card under the selected official theme gets that theme's card face (§37.238; 卫戍协议终端: bg_black, as on its 规程
+   card, §37.237) under the whole card, the frame ring included; our gradient face steps aside. */
+.scard.has-backing:not(.scard--reg) { background: var(--scard-under) var(--scard-under-pos, center) / var(--scard-under-size, 100% 100%) no-repeat, #151a18; }
+.scard.has-backing:not(.scard--reg) > .scard__bg { display: none; }
 
 /* ---- funds card ---- */
 .funds { width: 1.18rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .08rem; padding: .06rem; border-left: 1px solid var(--line); }
@@ -177,7 +221,7 @@
 .coin-glyph { fill: var(--gold); }
 
 /* collapsed tab */
-.shopbar-tab { position: absolute; right: .26rem; bottom: .2rem; display: flex; align-items: center; gap: .1rem; padding: .08rem; background: rgba(8, 11, 10, .92); border: 1px solid var(--line-2); border-top: 2px solid var(--mint-700); }
+.shopbar-tab { position: absolute; right: .26rem; bottom: .2rem; display: flex; align-items: center; gap: .1rem; padding: .08rem; background: rgba(8, 11, 10, .92); background: color-mix(in srgb, var(--bg-ink) 92%, transparent); border: 1px solid var(--line-2); border-top: 2px solid var(--mint-700); }
 .shopbar-tab__funds { display: flex; align-items: center; gap: .06rem; padding: 0 .1rem; }
 .shopbar-tab__funds .coin-glyph { width: .26rem; height: .26rem; }
 .shopbar-tab__funds b { font-size: .28rem; }
@@ -186,20 +230,31 @@
 
 /* (no drag-to-sell zone: selling is the underframe's 出售 +N button — research 09 §5) */
 
-/* ---- merge reward (inline: replaces the operator cards) ---- */
-.shopbar__reward { display: flex; gap: .08rem; padding: 0 .08rem 0 0; position: relative; animation: pop-in var(--t-slow) var(--ease-out); }
+/* ---- merge reward (inline: in place of the operator cards and the equipment slot) ---- */
+/* The free pick-one row keeps the shop row's slots (community report 「三合一等给的自选商店卡片会被抬高」): the empty
+   slots' faces in front, the cards in the last operator slots, the header (rwtag) a card's size in the equipment slot's
+   place (shopBar.js RewardCards / rewardFronts), as the canvas shop draws the offer in the normal row. The header never
+   sizes the row (`contain: size`, as the 盟约 funds column, §37.233): it used to be a column 2.38rem tall beside the cards,
+   taller than either shop's cards, and the cards hung from its top — up to .66rem above the shop cards' bottom edge in 规程,
+   whose cluster also grew to its fit scale (useRegFit) on the narrower row. */
+.shopbar__rwfronts { display: flex; gap: .08rem; }
+.shopbar__reward { position: relative; display: flex; gap: .08rem; animation: pop-in var(--t-slow) var(--ease-out); }
 .shopbar__reward::before { content: ''; position: absolute; inset: -.06rem -.04rem; border: 1px solid rgba(255, 198, 0, .55);
   box-shadow: 0 0 .24rem rgba(255, 198, 0, .18), inset 0 0 .3rem rgba(255, 198, 0, .08); pointer-events: none; }
+/* After the cards on screen, first in the DOM (its title names the group). The margin is the equipment slot's padding and
+   dashed edge (.shopbar__item): the row keeps its width. --rw-k scales the type with the card (game-reghud.css). */
 .rwtag {
-  width: .92rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .06rem; padding: .08rem .04rem;
+  --rw-k: 1;
+  order: 1; flex: none; width: 1.56rem; margin-left: calc(.08rem + 1px); contain: size;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(.06rem * var(--rw-k)); padding: calc(.08rem * var(--rw-k)) .06rem;
   background: linear-gradient(180deg, rgba(255, 198, 0, .22), rgba(255, 198, 0, .06)); color: var(--gold); text-align: center;
 }
-.rwtag__icon { width: .34rem; height: .34rem; filter: drop-shadow(0 0 .08rem rgba(255, 198, 0, .6)); }
-.rwtag__title { writing-mode: vertical-rl; font-size: .22rem; font-weight: 900; letter-spacing: .2em; line-height: 1; }
-.rwtag__micro { font-family: var(--font-display); font-size: .09rem; letter-spacing: .14em; opacity: .75; }
-.rwtag__sub { font-size: .12rem; color: var(--text-md); line-height: 1.3; }
+.rwtag__icon { flex: none; width: calc(.34rem * var(--rw-k)); height: calc(.34rem * var(--rw-k)); filter: drop-shadow(0 0 .08rem rgba(255, 198, 0, .6)); }
+.rwtag__title { font-size: calc(.22rem * var(--rw-k)); font-weight: 900; letter-spacing: .06em; line-height: 1.15; overflow-wrap: anywhere; }
+.rwtag__micro { font-family: var(--font-display); font-size: calc(.09rem * var(--rw-k)); letter-spacing: .14em; opacity: .75; }
+.rwtag__sub { font-size: calc(.12rem * var(--rw-k)); color: var(--text-md); line-height: 1.3; }
 .rwtag__more { color: var(--gold); }
-.rwtag__later { display: flex; align-items: center; gap: .02rem; margin-top: .04rem; padding: .02rem .08rem; font-size: .13rem; color: var(--text-lo);
+.rwtag__later { display: flex; align-items: center; gap: .02rem; margin-top: calc(.04rem * var(--rw-k)); padding: .02rem .08rem; font-size: calc(.13rem * var(--rw-k)); color: var(--text-lo);
   background: rgba(0, 0, 0, .35); border: 1px solid var(--line-2); }
 .rwtag__later .icon { width: .12rem; height: .12rem; }
 .rwtag__later:hover { color: var(--text-hi); border-color: var(--line-3); }
@@ -238,3 +293,6 @@
 .shopbar.has-armed .scard:not(.is-armed):not(.scard--sold) { filter: brightness(.72); }
 .lvcard.is-armed { background: linear-gradient(180deg, #ffd65a, #e0a800); color: #1d1400; box-shadow: 0 0 0 2px #fff4c2, 0 0 .3rem rgba(255, 198, 0, .5); animation: pulse-gold 1.1s var(--ease-in-out) infinite; }
 .lvcard.is-armed .lvcard__label { letter-spacing: .12em; padding-left: .12em; }
+
+/* [ASSUMED] #692: retain the shop at 70% during the middle deploy level. */
+.gm.is-deploy-partial .shopbar { transform: scale(.7); animation: none; }

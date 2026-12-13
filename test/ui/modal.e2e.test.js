@@ -1,5 +1,6 @@
 // Shared Modal keyboard boundaries, real Chrome. Component fixtures cover nested / empty dialogs; the settings
 // case uses the real title screen. Opt-in: SP_E2E=1 node --test test/ui/modal.e2e.test.js
+import { seedReleaseRead } from '../helpers/releaseNotes.js';
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -17,6 +18,10 @@ describe('Modal keyboard focus', { skip: !ENABLED && 'set SP_E2E=1 and have Chro
   });
   after(async () => { await browser?.close(); await srv?.close(); });
   const active = (page) => page.evaluate(() => document.activeElement.id);
+  // the outer fixture's first control is a text field: a dialog never hands the first focus to one (on a touch screen it
+  // opened the keyboard, §37.441), the dialog box itself takes it; Tab goes on from there
+  const boxFocused = (page) => page.waitForFunction(() => document.activeElement?.classList.contains('modal__box')
+    && !!document.activeElement.querySelector('#first'));
   const tab = async (page, reverse = false) => {
     if (reverse) await page.keyboard.down('Shift');
     await page.keyboard.press('Tab');
@@ -24,6 +29,7 @@ describe('Modal keyboard focus', { skip: !ENABLED && 'set SP_E2E=1 and have Chro
   };
   async function fixture(page) {
     page.setDefaultTimeout(5000);
+    await seedReleaseRead(page);
     await page.goto(`${srv.url}/dev/uikit.html`, { waitUntil: 'domcontentloaded' });
     await page.evaluate(async () => {
       const { render } = await import('/vendor/preact.module.js');
@@ -60,7 +66,7 @@ describe('Modal keyboard focus', { skip: !ENABLED && 'set SP_E2E=1 and have Chro
     try {
       await fixture(page);
       await page.click('#open');
-      await page.waitForFunction(() => document.activeElement.id === 'first');
+      await boxFocused(page);
       await tab(page, true);
       assert.equal(await active(page), 'last', 'hidden, disabled, inert and negative-tabindex controls are excluded');
       await tab(page);
@@ -77,14 +83,14 @@ describe('Modal keyboard focus', { skip: !ENABLED && 'set SP_E2E=1 and have Chro
       await page.waitForFunction(() => document.querySelectorAll('.modal').length === 1);
       assert.equal(await active(page), 'inner-open');
       await page.focus('#open');
-      assert.equal(await active(page), 'first', 'focus escaping to the background returns to the active dialog');
+      await boxFocused(page); // focus escaping to the background returns to the active dialog (the box: its first control types)
       await page.keyboard.press('Escape');
       await page.waitForSelector('.modal', { hidden: true });
       assert.equal(await active(page), 'open');
       await tab(page);
       assert.equal(await active(page), 'empty-open', 'closed dialogs no longer trap focus');
       await page.click('#open');
-      await page.waitForFunction(() => document.activeElement.id === 'first');
+      await boxFocused(page);
       await tab(page, true);
       assert.equal(await active(page), 'last', 'reopening does not leave stale listeners');
     } finally { await page.close(); }
@@ -95,7 +101,7 @@ describe('Modal keyboard focus', { skip: !ENABLED && 'set SP_E2E=1 and have Chro
     try {
       await fixture(page);
       await page.click('#open');
-      await page.waitForFunction(() => document.activeElement.id === 'first');
+      await boxFocused(page);
       for (const nested of [false, true]) {
         if (nested) {
           await page.click('#inner-open');
@@ -154,12 +160,14 @@ describe('Modal keyboard focus', { skip: !ENABLED && 'set SP_E2E=1 and have Chro
     try {
       await page.setViewport({ width: 1280, height: 720 });
       page.setDefaultTimeout(5000);
+      await seedReleaseRead(page);
       await page.goto(srv.url, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.title-settings');
       await page.click('.title-settings');
       await page.waitForFunction(() => document.querySelector('.modal__box')?.contains(document.activeElement));
       const assertInside = async () => assert.equal(await page.evaluate(() => document.querySelector('.modal__box').contains(document.activeElement)), true);
       for (const reverse of [false, true]) for (let i = 0; i < 25; i++) { await tab(page, reverse); await assertInside(); }
+      await page.click('[data-settings-tab="controls"]');
       await page.focus('.set-key[data-action="retreat"]');
       await page.keyboard.press('Enter');
       await page.waitForSelector('.set-key.is-waiting');
@@ -184,6 +192,7 @@ describe('Modal keyboard focus', { skip: !ENABLED && 'set SP_E2E=1 and have Chro
     const page = await browser.newPage();
     try {
       page.setDefaultTimeout(5000);
+      await seedReleaseRead(page);
       await page.goto(srv.url, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.title-settings');
       await page.click('.title-settings');

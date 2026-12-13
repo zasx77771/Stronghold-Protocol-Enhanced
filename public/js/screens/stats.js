@@ -32,10 +32,10 @@ import { useEffect, useMemo, useRef, useState } from '../../vendor/hooks.module.
 import { DIFFICULTIES, DIFFICULTY_NAMES, DIFFICULTY_COLORS } from '../../../shared/constants.js';
 import { html, Icon, MicroLabel, Spinner, Button, Modal, confirmDialog } from '../ui/components.js';
 import { useGameData, makeLookups, BandIcon, BondGlyph, Img } from '../ui/gameComponents.js';
-import { data, useData } from '../data.js';
+import { data, useData, localAsset } from '../data.js';
 import { fmtNum, diyRecordFor, cardStandIn } from '../ui/gameLogic.js';
-import { useDocClass } from '../ui/device.js';
-import { uiUrl, chessAvatarUrl, chessPortraitUrl, itemIconUrl } from '../ui/assetUrls.js';
+import { useCover } from '../ui/cover.js';
+import { uiUrl, chessAvatarUrl, chessPortraitUrl, itemIconUrl, medalIconUrl } from '../ui/assetUrls.js';
 import { identity } from '../net.js';
 import { TITLE_HEX_SECTORS, titleSectorClip } from '../ui/titleHexagon.js';
 import { store, createStore, useStore, selectRoute } from '../store.js';
@@ -49,8 +49,9 @@ import {
 import { t, N_ } from '../../../shared/i18n.js';
 import { scriptOf } from '../../../shared/i18nPacks.js';
 import { VersionTag } from '../ui/pluginTag.js';
-import { contentSet, retryContentSet } from '../content.js';
-import { DEFAULT_VERSION, shownVersion, seasonOf, versionLabel, welcomeVersion } from '../versions.js';
+import { contentSet, lobbyPreview, retryContentSet } from '../content.js';
+import { DEFAULT_VERSION, REGULATION_SEASON, inPeriodOrder, roomPluginCs, shownVersion, seasonOf, versionContentStatus, versionLabel, welcomeVersion } from '../versions.js';
+import { REGULATION_ART } from '../ui/regulationBackdrop.js';
 import { VERSIONS } from '../../../shared/versions.js';
 
 const cx = (...p) => p.flat().filter(Boolean).join(' ');
@@ -168,7 +169,7 @@ function ProfileBlock({ agg, gd, nickname }) {
         <div class="st-profile">
           <b class="st-profile__name">Dr. ${nickname || t('未知')}</b>
           <div class="st-profile__trophies" title=${t('累计本机保留战绩中获得的奖杯')}>
-            <${Img} src=${uiUrl(gd.m, `medalIcon/${trophyMedalOf(agg.trophies, gd.config?.trophies?.medals)?.iconId || ''}`)}
+            <${Img} src=${medalIconUrl(gd.m, trophyMedalOf(agg.trophies, gd.config?.trophies?.medals)?.iconId || '')}
               class="st-profile__medal" fallback=${html`<${Icon} name="crown" />`} />
             <div><span>${t('获得奖杯')}</span><b class="num">${fmtNum(agg.trophies)}</b></div>
           </div>
@@ -482,7 +483,7 @@ function CombatSums({ agg }) {
 }
 
 /**
- * The version filter (see the header): the version shown, every version with records, 全部版本 — only once records of
+ * The version filter (see the header): the version shown, every version with records (oldest period first), 全部版本 — only once records of
  * another version exist or the server enables versions.
  */
 function VersionFilter({ records, value, shown }) {
@@ -490,7 +491,7 @@ function VersionFilter({ records, value, shown }) {
   const have = new Set((records || []).map(recordVersion));
   have.add(shown);
   if (!enabled && have.size < 2) return null;
-  const options = [...VERSIONS.filter((v) => have.has(v.id)).map((v) => ({ id: v.id, name: versionLabel(v.id) })), { id: 'all', name: t('全部版本') }];
+  const options = [...inPeriodOrder(VERSIONS.filter((v) => have.has(v.id))).map((v) => ({ id: v.id, name: versionLabel(v.id) })), { id: 'all', name: t('全部版本') }];
   return html`<div class="st-verfilter" role="radiogroup" aria-label=${t('版本')} data-testid="stats-version">
     <span class="st-verfilter__k">${t('版本')}</span>
     ${options.map((o) => html`<button key=${o.id} type="button" role="radio" aria-checked=${value === o.id ? 'true' : 'false'} data-version=${o.id}
@@ -590,10 +591,15 @@ function Replay({ rec, onBack }) {
   const gd = useGameData();
   const res = useMemo(() => recordToResult(rec), [rec]);
   const version = recordVersion(rec);
-  const versionReady = useStore((c) => (version === DEFAULT_VERSION ? c.kind !== 'version' : c.kind === 'version' && c.version === version && c.status === 'ready'), Object.is, contentSet);
-  const failed = useStore((c) => version !== DEFAULT_VERSION && c.kind === 'version' && c.version === version && c.status === 'failed', Object.is, contentSet);
-  const shown = useStore(shownVersion);
   const inRoom = useStore((s) => !!s.room);
+  // the default data: any set but another version's; another version: its own set or the room's / lobby preview's plugin set on it (§37.210)
+  const activeCs = useStore(roomPluginCs);
+  const previewCs = useStore((p) => ((!p.version || p.version === version) && p.content?.vanilla === false ? p.content.cs : null), Object.is, lobbyPreview);
+  const roomCs = inRoom ? activeCs : previewCs;
+  const versionState = useStore((c) => (version === DEFAULT_VERSION ? (c.kind === 'version' ? 'loading' : 'ready') : versionContentStatus(c, version, roomCs)), Object.is, contentSet);
+  const versionReady = versionState === 'ready';
+  const failed = version !== DEFAULT_VERSION && versionState === 'failed';
+  const shown = useStore(shownVersion);
   const offered = useStore((s) => versionOffered(s, version));
   if (!gd.ready || !versionReady || shown !== version) {
     return html`<${ReplayWait} version=${version} otherInRoom=${inRoom && shown !== version} offered=${offered} failed=${failed} inRoom=${inRoom} onBack=${onBack} />`;
@@ -619,7 +625,7 @@ function StatsScreen({ tab }) {
   replayRef.current = replay;
   const inMatch = useStore((s) => selectRoute(s) === 'game');
   const nickname = useStore((s) => s.me.name);
-  useDocClass('sp-stats-open');
+  useCover(true, 'full', boxRef); // what the overlay covers is not drawn (ui/cover.js, §37.413)
 
   // a match starting (the host pressed 开始) takes the player to its briefing: the overlay must not sit on top of it
   useEffect(() => { if (inMatch) closeStats(); }, [inMatch]);
@@ -749,13 +755,18 @@ function StatsScreen({ tab }) {
  * like 统计数据 with 「含插件对局」 off, leaves the gameplay-plugin matches out of every block (achievementRecords for the
  * peak and the marks); 查看完整统计 opens 统计数据. The lineup's portraits, 自选 units and gear need chess / backups / items:
  * loaded here, since nothing on the lobby path loads them.
+ * In 规程's season the banner is the official 规程 one (owner recording 2026-11-30, video 1 0:05–0:20; §37.399): a dark red
+ * band with the season's key art (`bg_season_on`) faint behind it and the 「卫戍协议【规程】」 lockup (`common_title`) at the
+ * right — its name as text without the local-client art — over the same dark window; every block below is unchanged
+ * (盟约记录 / 策略记录 are already this browser's top three). In both looks with 设置「经典界面」 on or off.
  * @param {{ onClose: () => void }} props
  */
 export function AchievementDialog({ onClose }) {
-  const ready = useData('config', 'bands', 'bonds', 'assets', 'chess', 'items', 'backups');
+  const ready = useData('config', 'bands', 'bonds', 'assets', 'chess', 'items', 'backups', 'local');
   const gd = useMemo(() => makeLookups(ready), [ready, data.locale(), data.contentId()]);
   // the season of the version shown (DESIGN §35.23), like the lobby's card
   const season = useStore((s) => seasonOf(shownVersion(s)));
+  const reg = season === REGULATION_SEASON;
   const records = useMemo(() => recordsOfSeason(peekStatsRecords(), season), [season]);
   const agg = useMemo(() => aggregateStats(records), [records]);
   const official = useMemo(() => achievementRecords(records), [records]);
@@ -764,8 +775,15 @@ export function AchievementDialog({ onClose }) {
   const nickname = useStore((s) => s.me.name);
   const fonts = ready ? uiUrl(gd.m, 'statistics/fontStyles') : null;
   const more = () => { onClose(); openStats(); };
-  return html`<${Modal} open=${true} onClose=${onClose} class="achv" veilClass="achv-veil">
-    <header class="achv__banner">
+  const regArt = reg ? localAsset(REGULATION_ART, 'bg_season_on') : null;
+  const regTitle = reg ? localAsset(REGULATION_ART, 'common_title') : null;
+  return html`<${Modal} open=${true} onClose=${onClose} class=${reg ? 'achv achv--reg' : 'achv'} veilClass="achv-veil">
+    ${reg ? html`<header class="achv__banner achv__banner--reg" data-testid="achievement-banner" data-season=${season}>
+      ${regArt ? html`<img class="achv__regart" src=${regArt} alt="" aria-hidden="true" />` : null}
+      <${Img} src=${ready ? uiUrl(gd.m, 'settle/common_logo') : null} class="achv__logo" fallback=${html`<span class="achv__logo-text">STRONGHOLD PROTOCOL</span>`} />
+      <h2 class="modal__title achv__name achv__regname">${regTitle ? html`<img src=${regTitle} alt=${t('卫戍协议·规程')} />` : t('卫戍协议·规程')}</h2>
+      <button type="button" class="achv__close" onClick=${onClose} aria-label=${t('关闭')} title=${t('关闭')}><${Icon} name="close" /></button>
+    </header>` : html`<header class="achv__banner" data-testid="achievement-banner" data-season=${season}>
       <${Img} src=${ready ? uiUrl(gd.m, 'settle/common_logo') : null} class="achv__logo" fallback=${html`<span class="achv__logo-text">STRONGHOLD PROTOCOL</span>`} />
       <div class="achv__title">
         <span class="achv__mark" aria-hidden="true"><${Img} src=${ready ? uiUrl(gd.m, 'entry/season_logo') : null} /></span>
@@ -773,7 +791,7 @@ export function AchievementDialog({ onClose }) {
         <h2 class="modal__title achv__name">${t('卫戍协议')}<span>${colon}</span>${t('盟约')}</h2>
       </div>
       <button type="button" class="achv__close" onClick=${onClose} aria-label=${t('关闭')} title=${t('关闭')}><${Icon} name="close" /></button>
-    </header>
+    </header>`}
     <div class="achv__scroll st-body" data-testid="achievement-dialog">
       ${fonts ? html`<link rel="stylesheet" href=${fonts} />` : null}
       ${!ready ? html`<div class="st-loading"><${Spinner} size="md" /></div>` : html`

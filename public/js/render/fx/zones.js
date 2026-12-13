@@ -5,8 +5,21 @@ import { NO_OPTS, clamp, easeOut } from './limits.js';
 
 /** A zone lasting longer than this (real s) is a persistent area (炼金单元, fields): drawn dimmer than a skill's short burst. */
 export const ZONE_PERSIST = 3;
-/** Disc / edge alpha: a short zone, a persistent one (before the overlap damping), a telegraph. */
-export const ZONE_ALPHA = Object.freeze({ short: [0.28, 0.75], persist: [0.16, 0.5], warn: [0.35, 0.75] });
+/** 国度 (the 'domain' fx): its fill under the edge colour, the corners of a tile, the fade in / out (real s). */
+export const DOMAIN_FILL = 0x160b22;
+const DOMAIN_CORNERS = Object.freeze([[-0.47, 0.47], [0.47, 0.47], [0.47, -0.47], [-0.47, -0.47]]);
+export const DOMAIN_FADE = 0.4;
+/**
+ * Disc / edge alpha: a short zone, a persistent one (before the overlap damping), a telegraph. The edges of the first
+ * two went from 0.75 / 0.5 to 0.6 / 0.4 with their thinner ring (ZONE_EDGE; GitHub #143) [ASSUMED values].
+ */
+export const ZONE_ALPHA = Object.freeze({ short: [0.28, 0.6], persist: [0.16, 0.4], warn: [0.35, 0.75] });
+/**
+ * The edge ring's texture (render/textures.js): a zone's is the thin 'shock' ring, a telegraph's the wide 'ring' band — a
+ * warning stays bold (GitHub #143 「大部分aoe圈特效过于明显…建议减小所有aoe圈边的宽度」: until then every zone had the
+ * wide band) [ASSUMED].
+ */
+export const ZONE_EDGE = Object.freeze({ zone: 'shock', warn: 'ring' });
 
 /**
  * [disc, edge] alpha of zone `zn` among `zones` (additive blending). A persistent area is dimmer and shares its light with
@@ -89,10 +102,11 @@ export class FxZones {
   }
 
   /**
-   * Persistent ground area: soft disc + pulsing edge ring for `dur` real seconds (telegraphs pulse faster). `key` (the
-   * sim fx's `key`): a zone already up under that key is updated in place — moved, resized, its end `dur` from now —
-   * instead of a second one stacked on it (引星棘刺 S2's drifting alchemy unit is re-sent every second: twelve layers of the
-   * same zone used to pile up, community report of 2026-10-06 「炼金单元等范围持续性技能特效太亮（尤其是多层叠加以后）」).
+   * Persistent ground area: soft disc + pulsing edge ring (ZONE_EDGE: thin, a telegraph's wide) for `dur` real seconds
+   * (telegraphs pulse faster). `key` (the sim fx's `key`): a zone already up under that key is updated in place — moved,
+   * resized, its end `dur` from now — instead of a second one stacked on it (引星棘刺 S2's drifting alchemy unit is re-sent
+   * every second: twelve layers of the same zone used to pile up, community report of 2026-10-06
+   * 「炼金单元等范围持续性技能特效太亮（尤其是多层叠加以后）」).
    */
   zone(x, y, z, r, tint, dur, tex = 'soft', warn = false, key = null) {
     if (key != null) {
@@ -106,7 +120,7 @@ export class FxZones {
     const P = this.P;
     const disc = new P.Sprite(this.tex[tex === 'ring' ? 'soft' : tex] || this.tex.soft);
     disc.anchor.set(0.5); disc.blendMode = P.BLEND_MODES.ADD; disc.tint = tint;
-    const edge = new P.Sprite(this.tex.ring);
+    const edge = new P.Sprite(this.tex[warn ? ZONE_EDGE.warn : ZONE_EDGE.zone] || this.tex.ring);
     edge.anchor.set(0.5); edge.blendMode = P.BLEND_MODES.ADD; edge.tint = tint;
     this._onGround(disc, y, z); this._onGround(edge, y, z);
     this.zones.push({ disc, edge, x, y, z, r, t: 0, dur, warn, key, tint });
@@ -180,6 +194,44 @@ export class FxZones {
       this.tileFlashes[w++] = f;
     }
     this.tileFlashes.length = w;
+  }
+
+  /**
+   * A tile field the sim keeps re-sending (国度: “邪魔的利刃”'s 3×3 and 国度's range — the 'domain' fx): its tiles drawn
+   * darkened on the ground for as long as the sim refreshes it, updated in place by `key`, faded in and out over
+   * DOMAIN_FADE s. Normal blend: a dark field, not a glow.
+   */
+  domainField(key, tiles, tint, dur) {
+    const list = Array.isArray(tiles) ? tiles.filter((t) => Array.isArray(t) && Number.isFinite(t[0]) && Number.isFinite(t[1])).slice(0, 120) : [];
+    if (!list.length) return;
+    const k = key ?? `@${this.domains.size}`;
+    const d = this.domains.get(k);
+    if (d) { d.tiles = list; d.tint = tint; d.left = Math.max(d.left, dur); return; }
+    this.domains.set(k, { tiles: list, tint, left: dur, t: 0, out: 0 });
+  }
+
+  _updateDomains(dt) {
+    const g = this.domainGfx;
+    g.clear();
+    if (!this.domains.size) return;
+    const cam = this.ctx.cam();
+    const p = this._p;
+    for (const [k, d] of this.domains) {
+      d.t += dt;
+      d.left -= dt;
+      d.out = d.left > 0 ? 0 : d.out + dt;
+      if (d.out >= DOMAIN_FADE) { this.domains.delete(k); continue; }
+      const a = Math.min(1, d.t / DOMAIN_FADE) * (1 - d.out / DOMAIN_FADE) * (0.85 + 0.15 * Math.sin(d.t * 2.4));
+      for (const [r, c] of d.tiles) {
+        const z = (this.ctx.heightAt ? this.ctx.heightAt(r, c) : 0) + 0.012;
+        const pts = [];
+        for (const [dx, dy] of DOMAIN_CORNERS) { cam.project(c + dx, r + dy, z, p); pts.push(p.x, p.y); }
+        g.lineStyle(Math.max(1, p.s * 0.03), d.tint, 0.8 * a);
+        g.beginFill(DOMAIN_FILL, 0.52 * a);
+        g.drawPolygon(pts);
+        g.endFill();
+      }
+    }
   }
 
   /** Full-screen colour pulse (field-wide telegraphs, cold wind). */

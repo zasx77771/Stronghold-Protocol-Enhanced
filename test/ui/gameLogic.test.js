@@ -8,12 +8,12 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  phaseMode, phaseBanner, isCombatPhase, isBossPhase, countdownState, phaseTotalSeconds, sortBonds, bondTier, nextThreshold,
+  phaseMode, phaseBanner, isCombatPhase, isBossPhase, bondLayersFrozen, countdownState, phaseTotalSeconds, pregameStepCount, pregameStepIndex, sortBonds, bondTier, nextThreshold,
   battleOverSfx, ownRoundLoss, uniteResultBox, battleResultBox, roundResultBox, RESULT_BOX_MS,
   bondMembers, memberHeadCount, bannedPerBond, priceTone, mergeProgress, shopBlockReason, deploySets, indexPieces, placementContext, canPlace,
   boardTargets, dropIntent, normalizeDraft, heldDraftPub, normalizeSp, normalizePersonalChoice, groupEnemies, factionTypes, snapHud, bossFrac, attackInterval, fmtNum,
   rangeGridBox, shortcutFor, sanitizeSettings, DEFAULT_SETTINGS, normalizeResult, cycleField, fieldLabel, homeFieldId,
-  activeBubbles, sortedPlayers, tileKey, prepCapsuleLabel, prepCamera, dropFailureReason, terrainInfo,
+  activeBubbles, sortedPlayers, tileKey, prepCapsuleLabel, prepCamera, dropFailureReason, terrainInfo, spTurnCueKey,
 } from '../../public/js/ui/gameLogic.js';
 import { PHASE, GEO } from '../../shared/constants.js';
 import { setLang, setMessages } from '../../shared/i18n.js';
@@ -55,6 +55,7 @@ describe('phases', () => {
     assert.equal(phaseMode(null), 'loading');
     assert.equal(phaseMode(PHASE.INFO_CHECK), 'briefing');
     assert.equal(phaseMode(PHASE.BAND_DRAFT), 'draft');
+    assert.equal(phaseMode(PHASE.CUSTOM_CHECK), 'diy');
     assert.equal(phaseMode(PHASE.BATTLE_CHECK), 'boot');
     for (const p of [PHASE.PREP, PHASE.SP_DRAFT, PHASE.ROUND_START]) assert.equal(phaseMode(p), 'prep');
     for (const p of [PHASE.COMBAT, PHASE.UNITE, PHASE.FINAL_ASSAULT, PHASE.HIDDEN_CORE]) assert.equal(phaseMode(p), 'combat');
@@ -62,13 +63,38 @@ describe('phases', () => {
     assert.equal(phaseMode(PHASE.RESULT), 'result');
     assert.equal(phaseMode('SOMETHING_NEW'), 'prep');
   });
+  test('pregame step headers follow enterSteps, and 选择自编 is 30s', () => {
+    const reg = { timers: { enterSteps: [
+      { step: 'INFO_CHECK', time: 50 }, { step: 'BAND_CHECK', time: 15 },
+      { step: 'CUSTOM_CHECK', time: 30 }, { step: 'BATTLE_CHECK', time: 5 },
+    ] } };
+    assert.equal(pregameStepCount(reg), 3);
+    assert.equal(pregameStepIndex(reg, 'INFO_CHECK'), 1);
+    assert.equal(pregameStepIndex(reg, 'BAND_DRAFT'), 2);
+    assert.equal(pregameStepIndex(reg, 'CUSTOM_CHECK'), 3);
+    assert.equal(phaseTotalSeconds({ phase: 'CUSTOM_CHECK' }, reg), 30);
+    assert.equal(pregameStepCount({}), 2);
+    assert.equal(pregameStepIndex({}, 'INFO_CHECK'), 1);
+    assert.equal(pregameStepIndex({}, 'BAND_CHECK'), 2);
+  });
   test('combat / boss predicates and banners', () => {
     assert.ok(isCombatPhase(PHASE.UNITE) && !isCombatPhase(PHASE.PREP));
     assert.ok(isBossPhase(PHASE.HIDDEN_CORE) && !isBossPhase(PHASE.COMBAT));
+    const reg = { finalAssault: { layerGainsEnabled: true } };
+    const covenant = { finalAssault: { layerGainsEnabled: false } };
+    assert.equal(bondLayersFrozen(PHASE.UNITE, reg), true);
+    assert.equal(bondLayersFrozen(PHASE.PREP, reg), false);
+    assert.equal(bondLayersFrozen(PHASE.COMBAT, null), false);
+    assert.equal(bondLayersFrozen(PHASE.FINAL_ASSAULT, covenant), true);
+    assert.equal(bondLayersFrozen(PHASE.HIDDEN_CORE, {}), true);
+    assert.equal(bondLayersFrozen(PHASE.FINAL_ASSAULT, reg), false);
+    assert.equal(bondLayersFrozen(PHASE.HIDDEN_CORE, reg), false);
+    const screen = readFileSync(path.join(ROOT, 'public/js/screens/game.js'), 'utf8');
+    assert.match(screen, /bondLayersFrozen\(phase, data\.get\('config'\)\)/);
     assert.equal(phaseBanner(PHASE.UNITE, {}).title, '联防阶段');
     assert.equal(phaseBanner(PHASE.FINAL_ASSAULT, {}).title, '最终攻势');
     assert.equal(phaseBanner(PHASE.HIDDEN_CORE, {}).title, '隐秘核心');
-    assert.equal(phaseBanner(PHASE.COMBAT, {}).title, '作战开始');
+    for (const phase of [PHASE.PREP, PHASE.COMBAT, PHASE.SP_DRAFT]) assert.equal(phaseBanner(phase, {}), null, `${phase} is silent`);
     assert.match(phaseBanner(PHASE.ROUND_START, { round: 7 }).title, /7/);
     assert.equal(phaseBanner(PHASE.SETTLE, {}), null);
     assert.equal(prepCapsuleLabel(PHASE.PREP), '休息一下');
@@ -90,11 +116,29 @@ describe('phases', () => {
     // the title and the other phases' copy are the same for every viewer
     for (const v of [{ alive: true }, { alive: false }, { alive: false, spectator: true }]) {
       assert.equal(round(v).title, '第 2 回合');
-      assert.equal(phaseBanner(PHASE.PREP, pub, v).sub, phaseBanner(PHASE.PREP, pub).sub);
+      assert.equal(phaseBanner(PHASE.PREP, pub, v), null);
     }
     // the match screen hands the banner its viewer (screens/game.js `alive` folds a spectator seat in)
     const src = readFileSync(path.join(ROOT, 'public/js/screens/game.js'), 'utf8');
     assert.match(src, /phaseBanner\(phase, pub, \{ alive, spectator \}\)/);
+  });
+  test('shared 机变 cue identity is current-player-only, draft- and turn-specific, and stable across public refreshes', () => {
+    const pub = { phase: PHASE.SP_DRAFT, round: 4, serverNow: 1000 };
+    const sp = { family: 'supply', turnPid: 'p1', pickedCount: 0, pickOf: new Map() };
+    const cue = (p = pub, s = sp, o = {}) => spTurnCueKey(p, s, { myId: 'p1', draftToken: 3, ...o });
+    const first = cue();
+    assert.ok(first);
+    assert.equal(cue({ ...pub, serverNow: 2000 }), first, 'an unrelated public refresh does not retrigger it');
+    assert.notEqual(cue(pub, { ...sp, pickedCount: 1 }, { draftToken: 3 }), first, 'a later turn gets a distinct key');
+    assert.notEqual(cue(pub, sp, { draftToken: 4 }), first, 'a repeated draft gets a distinct key');
+    assert.notEqual(cue({ ...pub, round: 5 }), first, 'the next round gets a distinct key');
+    assert.equal(cue(pub, { ...sp, turnPid: 'p2' }), null, 'another seat is not cued');
+    assert.equal(cue(pub, { ...sp, pickOf: new Map([['p1', 0]]) }), null, 'a picked seat is not cued');
+    assert.equal(cue(pub, sp, { solo: true }), null, 'solo simulation has no turn cue (official recording in PR #946)');
+    assert.equal(cue(pub, sp, { alive: false }), null, 'an eliminated seat has no cue');
+    assert.equal(cue(pub, sp, { spectator: true }), null, 'a spectator has no cue');
+    assert.equal(cue(pub, sp, { personal: true }), null, 'personal 教鞭 choices have no cue');
+    assert.equal(cue({ ...pub, phase: PHASE.PREP }), null, 'leaving SP_DRAFT cancels eligibility');
   });
   // GitHub #235 (PR #112 by @Convey123): the official round result dialog and its 战斗结束 sound at SETTLE
   test('战斗结束 sound: the official BATTLEOVER_* variant for the round', () => {
@@ -129,18 +173,18 @@ describe('phases', () => {
     assert.equal(ownRoundLoss(null), null);
     assert.equal(ownRoundLoss({ cap: 10 }), null, 'no leaks seen → no figure at all');
   });
-  test('round result box: the official words — 作战结束 + 全员无伤！ (mint) / 生命值减少 −N (red)', () => {
+  test('round result box: the official words — 作战结束 + 完美作战！ (mint) / 生命值减少 −N (red)', () => {
     assert.equal(RESULT_BOX_MS, 2800, 'inside SETTLE\'s 3 s (server DELAYS.SETTLE)');
-    assert.deepEqual(roundResultBox(0), { title: '作战结束', micro: 'BATTLE OVER', tone: 'mint', sub: '全员无伤！', duration: RESULT_BOX_MS });
+    assert.deepEqual(roundResultBox(0), { title: '作战结束', micro: 'BATTLE OVER', tone: 'mint', sub: '完美作战！', duration: RESULT_BOX_MS });
     assert.deepEqual(roundResultBox(4), { title: '作战结束', micro: 'BATTLE OVER', tone: 'red', sub: '生命值减少 −4', duration: RESULT_BOX_MS });
-    assert.equal(roundResultBox(undefined).sub, '全员无伤！', 'an unknown loss reads as no loss');
-    assert.equal(roundResultBox(-2).sub, '全员无伤！');
+    assert.equal(roundResultBox(undefined).sub, '完美作战！', 'an unknown loss reads as no loss');
+    assert.equal(roundResultBox(-2).sub, '完美作战！');
     assert.equal(roundResultBox(2.7).sub, '生命值减少 −2');
     // through t(): the English pack (public/i18n/en.json — no official EN wording in the data, a plain translation)
     try {
       setMessages('en', JSON.parse(readFileSync(path.join(ROOT, 'public/i18n/en.json'), 'utf8')));
       setLang('en');
-      assert.deepEqual([roundResultBox(0).title, roundResultBox(0).sub, roundResultBox(3).sub], ['Battle over', 'All unharmed!', 'LP reduced by 3']);
+      assert.deepEqual([roundResultBox(0).title, roundResultBox(0).sub, roundResultBox(3).sub], ['Battle over', 'Perfect Battle!', 'LP reduced by 3']);
     } finally { setLang('zh'); setMessages('en', {}); }
   });
   test('联防 result box: the viewer\'s own charge from the authority, the official words only when true', () => {
@@ -148,15 +192,15 @@ describe('phases', () => {
     // the leaker reads the LP settlement actually charged — word for word an ordinary round's box
     assert.deepEqual(uniteResultBox(res, 'p_0'), roundResultBox(3));
     assert.equal(uniteResultBox(res, 'p_0').sub, '生命值减少 −3');
-    // a helper was spared, but the 联防 leaked and a teammate paid: 全员无伤！ would claim that teammate was unharmed, and
+    // a helper was spared, but the 联防 leaked and a teammate paid: 完美作战！ would claim every enemy was stopped, and
     // the official dialog has no other line (the remake's 「联防失败：还有 N 只突破防线」 was dropped in the owner's review
     // of PR #112) — the official title alone, orange (player report 2026-10-06 on PR #112)
     const helper = uniteResultBox(res, 'p_1');
     assert.equal(helper.title, '作战结束');
     assert.equal(helper.tone, 'orange');
-    assert.equal(helper.sub, '', 'no 全员无伤！ while a teammate was charged');
+    assert.equal(helper.sub, '', 'no 完美作战！ while a teammate was charged');
     assert.ok(!/联防成功|联防失败|突破防线/.test(JSON.stringify(helper)), 'no 联防 verdict line');
-    // nothing got through: nobody paid, so 全员无伤！ is true for leaker and helper alike — the only 联防 case that says it
+    // nothing got through: nobody paid, so 完美作战！ is true for leaker and helper alike — the only 联防 case that says it
     const cleared = { through: 0, helpers: ['p_1', 'p_2'], leakers: ['p_0'], losses: { p_0: 0, p_1: 0, p_2: 0 } };
     assert.deepEqual(uniteResultBox(cleared, 'p_0'), roundResultBox(0));
     assert.deepEqual(uniteResultBox(cleared, 'p_1'), roundResultBox(0));
@@ -183,7 +227,7 @@ describe('phases', () => {
     assert.equal(noLosses.tone, 'orange', 'no LP known → not read as a loss');
     assert.equal(uniteResultBox({ through: 0, helpers: ['p_1'], leakers: ['p_0'] }, 'p_1').sub, '');
   });
-  test('作战 result box (no 联防): 全员无伤！ without a leak, min(cap, leaks) otherwise, nothing without a battle', () => {
+  test('作战 result box (no 联防): 完美作战！ without a leak, min(cap, leaks) otherwise, nothing without a battle', () => {
     assert.deepEqual(battleResultBox({ leaks: 0, cap: 10 }), roundResultBox(0));
     const bad = battleResultBox({ leaks: 3, cap: 10 });
     assert.equal(bad.title, '作战结束');
@@ -357,6 +401,14 @@ describe('placement mirror (canPlace)', () => {
     const r = piece(RANGED);
     const ctx = ctxFor(privWith({ hand: [m, r] }));
     assert.equal(canPlace(ctx, m.uid, { area: 'board', row: 9, col: 3 }).ok, true);
+    const chest = privWith({ hand: [piece(MELEE)] });
+    chest.prepMapChars = [{ uid: -20, defId: 'enemy_9038_achest', x: 3, y: 9, kind: 'enemy' }];
+    const blocked = ctxFor(chest);
+    assert.equal(canPlace(blocked, chest.hand[0].uid, { area: 'board', row: 9, col: 3 }).ok, false, '模拟宝藏 occupies the tile');
+    assert.equal(canPlace(blocked, chest.hand[0].uid, { area: 'board', row: 9, col: 5 }).ok, true);
+    const medic = privWith({ hand: [piece(MELEE)] });
+    medic.prepMapChars = [{ uid: -1, defId: 'char_605_cmedic', x: 3, y: 9, kind: 'token' }];
+    assert.equal(canPlace(ctxFor(medic), medic.hand[0].uid, { area: 'board', row: 9, col: 3 }).ok, true, 'the reserve medic does not block deploy');
     assert.equal(canPlace(ctx, m.uid, { area: 'board', row: 10, col: 4 }).ok, false, 'melee on high ground');
     assert.equal(canPlace(ctx, r.uid, { area: 'board', row: 10, col: 4 }).ok, true);
     assert.equal(canPlace(ctx, r.uid, { area: 'board', row: 9, col: 3 }).ok, true, 'ranged may use melee tiles');
@@ -508,6 +560,21 @@ describe('placement mirror (canPlace)', () => {
     assert.deepEqual(canPlace(ctx, art.uid, { area: 'board', row: 11, col: 6 }), { ok: true, action: 'art' });
     assert.equal(canPlace(ctx, art.uid, { area: 'hand', idx: 0 }).ok, false, 'arts are not equipped');
     assert.deepEqual(canPlace(ctx, art.uid, { area: 'hand', idx: 1 }), { ok: true, action: 'swap' }, 'item ↔ item swap in the hand');
+  });
+  test('信标 is not a legal drop on a 自选 operator; a hammer still is (GitHub #913)', () => {
+    const diy = { ...piece('chess_char_5_diy1_a'), row: 9, col: 3 };
+    const normal = { ...piece(MELEE), row: 9, col: 4 };
+    const beacon = item('chess_item_5_04_e_a');
+    const hammer = item(EQUIP);
+    const ctx = ctxFor(privWith({ board: [diy, normal], hand: [beacon, hammer] }));
+    assert.deepEqual(canPlace(ctx, beacon.uid, { area: 'board', row: 9, col: 3 }), { ok: false, code: 'BAD_TARGET', reason: '无法装备给自选干员' });
+    assert.equal(dropIntent(ctx, beacon.uid, { area: 'board', row: 9, col: 3 }), null);
+    assert.deepEqual(canPlace(ctx, beacon.uid, { area: 'board', row: 9, col: 4 }), { ok: true, action: 'equip' });
+    assert.deepEqual(canPlace(ctx, hammer.uid, { area: 'board', row: 9, col: 3 }), { ok: true, action: 'equip' });
+    const tiles = boardTargets(ctx, beacon.uid);
+    assert.ok(!tiles.legal.some(([r, c]) => r === 9 && c === 3), 'the drag highlight does not offer the 自选 tile');
+    assert.ok(tiles.illegal.some(([r, c]) => r === 9 && c === 3));
+    assert.ok(tiles.legal.some(([r, c]) => r === 9 && c === 4));
   });
   test('boardTargets lists legal tiles for highlighting', () => {
     const m = piece(MELEE);
@@ -740,8 +807,22 @@ describe('keyboard & settings', () => {
   test('sanitizeSettings', () => {
     assert.deepEqual(sanitizeSettings(null), { ...DEFAULT_SETTINGS });
     assert.deepEqual(sanitizeSettings({ bgm: 3, sfx: -1, voice: 2, muted: 'yes', damageNumbers: false, quality: 'ultra' }),
-      { bgm: 1, sfx: 0, voice: 1, voiceLang: 'cn', voiceNative: false, voiceOverrides: {}, muted: false, damageNumbers: false, officialDamageNumbers: false, ammoEnergyCount: false, fullscreenWakeLock: false, bondTimers: false, combatMetrics: false, prepDeployFold: true, quality: 'high', officialFx: 'auto', otherSkins: true, textSize: 'sm', keys: { ...DEFAULT_SETTINGS.keys } },
+      { bgm: 1, sfx: 0, voice: 1, voiceLang: 'cn', voiceNative: false, voiceOverrides: {}, muted: false, damageNumbers: false, officialDamageNumbers: false, ammoEnergyCount: false, fullscreenWakeLock: false, bondTimers: false, combatMetrics: false, watchDuringBattle: false, prepDeployFold: true, quality: 'high', officialFx: 'auto', otherSkins: true, textSize: 'sm', uiTheme: '', themeMotion: true, themeOwnUi: true, arknightsCursor: false, shopSkillIcon: false, shopMarkStandIn: true, shopMarkProgress: true, shopFoldRewardHint: false, classicUi: false, keys: { ...DEFAULT_SETTINGS.keys } },
       'a saved profile without `keys` (before 0.2.0) gets the default key map (test/ui/feedback5-hotkeys.test.js)');
+    // 经典界面 (§37.398): off by default (the official look); only `true` brings the earlier remake screens back
+    assert.equal(DEFAULT_SETTINGS.classicUi, false);
+    assert.equal(sanitizeSettings({ bgm: 0.5 }).classicUi, false, 'a profile saved before the switch keeps the official look');
+    assert.equal(sanitizeSettings({ classicUi: true }).classicUi, true);
+    for (const junk of ['true', 1, null, {}]) assert.equal(sanitizeSettings({ classicUi: junk }).classicUi, false, String(junk));
+    // 主题动画 (§37.144): on by default; only `false` turns the official packs' tweens still
+    assert.equal(DEFAULT_SETTINGS.themeMotion, true);
+    assert.equal(sanitizeSettings({ bgm: 0.5 }).themeMotion, true, 'a profile saved before the switch keeps the animations');
+    assert.equal(sanitizeSettings({ themeMotion: false }).themeMotion, false);
+    assert.equal(sanitizeSettings({ themeMotion: 0 }).themeMotion, true);
+    assert.equal(DEFAULT_SETTINGS.themeOwnUi, true);
+    assert.equal(sanitizeSettings({ bgm: 0.5 }).themeOwnUi, true, 'a profile saved before the switch keeps our own interface on the theme');
+    assert.equal(sanitizeSettings({ themeOwnUi: false }).themeOwnUi, false);
+    assert.equal(sanitizeSettings({ themeOwnUi: 0 }).themeOwnUi, true);
     // 显示其他玩家的皮肤 (docs/SKINS.md): on by default, and off only when the profile says so
     assert.equal(DEFAULT_SETTINGS.otherSkins, true);
     assert.equal(sanitizeSettings({ bgm: 0.5 }).otherSkins, true, 'a profile saved before the switch draws other players\' skins');
@@ -762,11 +843,18 @@ describe('keyboard & settings', () => {
     for (const v of ['off', 'lite', 'full', 'auto']) assert.equal(sanitizeSettings({ officialFx: v }).officialFx, v);
     assert.equal(sanitizeSettings({ officialFx: 'ultra' }).officialFx, 'auto');
     assert.equal(sanitizeSettings({ combatMetrics: 'yes' }).combatMetrics, false, 'a non-boolean stays off');
+    assert.equal(DEFAULT_SETTINGS.watchDuringBattle, false, '作战中查看队友 (PR #971) is off by default');
+    assert.equal(sanitizeSettings({ watchDuringBattle: true }).watchDuringBattle, true);
+    assert.equal(sanitizeSettings({ watchDuringBattle: 'yes' }).watchDuringBattle, false, 'a non-boolean stays off');
     assert.equal(sanitizeSettings({ voiceLang: 'jp' }).voiceLang, 'jp');
     assert.equal(sanitizeSettings({ voiceLang: 'en' }).voiceLang, 'en');
     assert.equal(sanitizeSettings({ voiceLang: 'kr' }).voiceLang, 'kr');
     assert.equal(sanitizeSettings({ voiceNative: true }).voiceNative, true);
     for (const bad of ['native', 'JP', 'ja', 1, null]) assert.equal(sanitizeSettings({ voiceLang: bad }).voiceLang, 'cn', String(bad));
+    assert.equal(sanitizeSettings(null).uiTheme, '');
+    assert.equal(sanitizeSettings({ uiTheme: 'iron-fan' }).uiTheme, 'iron-fan');
+    assert.equal(sanitizeSettings({ uiTheme: 'terminal' }).uiTheme, '', 'the built-in id is stored as empty');
+    assert.equal(sanitizeSettings({ uiTheme: '../x' }).uiTheme, '');
     assert.equal(sanitizeSettings({ bgm: 0.333 }).bgm, 0.33);
     assert.equal(sanitizeSettings({ quality: 'low' }).quality, 'low');
   });

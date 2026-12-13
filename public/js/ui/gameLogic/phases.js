@@ -16,12 +16,13 @@ const PREP_PHASES = new Set([PHASE.PREP, PHASE.SP_DRAFT, PHASE.ROUND_START]);
 /**
  * Which screen family a phase belongs to.
  * @param {string} phase
- * @returns {'loading'|'briefing'|'draft'|'boot'|'prep'|'combat'|'settle'|'result'}
+ * @returns {'loading'|'briefing'|'draft'|'diy'|'boot'|'prep'|'combat'|'settle'|'result'}
  */
 export function phaseMode(phase) {
   if (!phase) return 'loading';
   if (phase === PHASE.INFO_CHECK) return 'briefing';
   if (phase === PHASE.BAND_DRAFT) return 'draft';
+  if (phase === PHASE.CUSTOM_CHECK) return 'diy';
   if (phase === PHASE.BATTLE_CHECK) return 'boot';
   if (phase === PHASE.RESULT) return 'result';
   if (phase === PHASE.SETTLE) return 'settle';
@@ -42,6 +43,45 @@ export const showDeadPill = (alive, phase) => !alive && !COMBAT_PHASES.has(phase
 export const isBossPhase = (phase) => phase === PHASE.FINAL_ASSAULT || phase === PHASE.HIDDEN_CORE;
 
 /**
+ * The bond strip's frozen state (「层数叠加已禁用」). 联防 is always frozen. Boss and hidden fields are frozen
+ * only when config.finalAssault.layerGainsEnabled is not true (盟约). 规程 leaves them live, like a normal battle.
+ * @param {string|null|undefined} phase
+ * @param {any} config loaded match config (`data.get('config')`)
+ */
+export function bondLayersFrozen(phase, config) {
+  if (phase === PHASE.UNITE) return true;
+  if (!isBossPhase(phase)) return false;
+  return config?.finalAssault?.layerGainsEnabled !== true;
+}
+
+/** Pregame enter steps except 协议启动. No list → the two covenant steps. @param {any} config */
+export function pregameSteps(config) {
+  const steps = config?.timers?.enterSteps;
+  if (!Array.isArray(steps) || !steps.length) return ['INFO_CHECK', 'BAND_CHECK'];
+  return steps.map((s) => s && s.step).filter((s) => s && s !== 'BATTLE_CHECK');
+}
+
+/** How many pregame steps the header counts (规程 3, 盟约 2). @param {any} config */
+export function pregameStepCount(config) {
+  return pregameSteps(config).length || 2;
+}
+
+/**
+ * 1-based index of a pregame step. BAND_DRAFT is the table's BAND_CHECK.
+ * @param {any} config
+ * @param {string} step
+ */
+export function pregameStepIndex(config, step) {
+  const key = step === 'BAND_DRAFT' ? 'BAND_CHECK' : step;
+  const steps = pregameSteps(config);
+  const i = steps.indexOf(key);
+  if (i >= 0) return i + 1;
+  if (key === 'INFO_CHECK') return 1;
+  if (key === 'BAND_CHECK') return 2;
+  return steps.length || 2;
+}
+
+/**
  * Banner shown when a phase starts: { title, sub?, tone } or null.
  * @param {string|null|undefined} phase
  * @param {any} pub m.public
@@ -56,9 +96,9 @@ export function phaseBanner(phase, pub, { alive = true, spectator = false } = {}
     // and pendingFunds): an eliminated player or a spectator seat reads 观战中, never 资金已到账 (GitHub #236, PR #237)
     case PHASE.ROUND_START: return { title: t('第 {r} 回合', { r }), micro: `ROUND ${String(r).padStart(2, '0')}`, tone: 'mint',
       sub: spectator || alive === false ? t('观战中') : t('资金已到账') };
-    case PHASE.SP_DRAFT: return { title: t('机变阶段'), micro: 'CONTINGENCY', tone: 'gold', sub: t('依次选择机变') };
-    case PHASE.PREP: return { title: t('休整期'), micro: `ROUND ${String(r).padStart(2, '0')} // REST`, tone: 'mint', sub: t('部署干员，准备迎敌') };
-    case PHASE.COMBAT: return { title: t('作战开始'), micro: 'COMBAT', tone: 'orange', sub: t('各自行动阶段') };
+    case PHASE.SP_DRAFT:
+    case PHASE.PREP:
+    case PHASE.COMBAT: return null;
     case PHASE.UNITE: {
       const names = new Map(sortedPlayers(pub).map((p) => [p.playerId, p.name || t('博士')]));
       const helpers = Array.isArray(pub?.unite?.helpers) ? pub.unite.helpers.map((id) => names.get(id)).filter(Boolean) : [];
@@ -71,10 +111,27 @@ export function phaseBanner(phase, pub, { alive = true, spectator = false } = {}
   }
 }
 
+/**
+ * Stable identity for one eligible shared-draft turn. `draftToken` is local to the mounted match screen and changes
+ * when a distinct SP_DRAFT instance opens; the pick count distinguishes sequential turns even if the same seat turns
+ * up again. Solo simulation and personal 教鞭 choices have no turn cue (official solo recording in PR #946,
+ * issuecomment-6881541711; history §37.230).
+ * @param {any} pub m.public
+ * @param {any} sp normalizeSp(pub.sp)
+ * @param {{ myId?: string|null, solo?: boolean, alive?: boolean, spectator?: boolean, personal?: boolean, draftToken?: string|number }} [o]
+ * @returns {string|null}
+ */
+export function spTurnCueKey(pub, sp, { myId = null, solo = false, alive = true, spectator = false, personal = false, draftToken = '' } = {}) {
+  if (pub?.phase !== PHASE.SP_DRAFT || !sp || solo || !alive || spectator || personal || typeof myId !== 'string' || !myId
+    || sp.turnPid !== myId || sp.pickOf?.has?.(myId)) return null;
+  return JSON.stringify([draftToken, pub.round ?? null, sp.family ?? null, sp.pickedCount ?? sp.pickOf?.size ?? 0, myId]);
+}
+
 // ---- the round's result box and 战斗结束 sound (GitHub #235; PR #112 by @Convey123) ------------------------------------
-// The official round result dialog (research 09 §3.1 "Round result dialog"): 「作战结束」 with 「全员无伤！」, or
-// 「生命值减少」 and the LP lost — official words only (the owner's review of PR #112, 2026-10-05: the
-// remake's own 「联防成功 / 联防失败：还有 N 只突破防线」 line is not in the official dialog). screens/game.js shows it
+// The official round result dialog: 「作战结束」 with 「完美作战！」, or 「生命值减少」 and the LP lost — the line every
+// period's recordings show (§37.404; research 09 §3.1's 「全员无伤！」 was never on the official dialog). Official words
+// only (the owner's review of PR #112, 2026-10-05: the remake's own 「联防成功 / 联防失败：还有 N 只突破防线」 line is
+// not in the official dialog). screens/game.js shows it
 // (ui/components.js ResultDialog) and plays the matching BATTLEOVER sound when SETTLE starts — the moment is [ASSUMED]:
 // the sources do not time the dialog, and a 联防 leaker's number exists only after the 联防. Boss rounds have no SETTLE
 // (最终攻势 / 隐秘核心 go to the result screen or the Hidden Core round), so they get neither [ASSUMED].
@@ -119,7 +176,7 @@ export function battleOverSfx(cost, uniteLoss = null) {
 }
 
 /**
- * The official round result dialog for the viewer's own LP charge `loss`: 「作战结束」 + 「全员无伤！」 (mint) at 0, else
+ * The official round result dialog for the viewer's own LP charge `loss`: 「作战结束」 + 「完美作战！」 (mint) at 0, else
  * 「生命值减少 −N」 (red).
  * @param {number} loss
  * @returns {{ title: string, micro: string, tone: string, sub: string, duration: number }}
@@ -127,7 +184,7 @@ export function battleOverSfx(cost, uniteLoss = null) {
 export function roundResultBox(loss) {
   const n = Math.max(0, Math.trunc(Number(loss) || 0));
   return n === 0
-    ? { title: t('作战结束'), micro: 'BATTLE OVER', tone: 'mint', sub: t('全员无伤！'), duration: RESULT_BOX_MS }
+    ? { title: t('作战结束'), micro: 'BATTLE OVER', tone: 'mint', sub: t('完美作战！'), duration: RESULT_BOX_MS }
     : { title: t('作战结束'), micro: 'BATTLE OVER', tone: 'red', sub: t('生命值减少 −{n}', { n }), duration: RESULT_BOX_MS };
 }
 
@@ -136,9 +193,9 @@ export function roundResultBox(loss) {
  * viewer (m.public.uniteResult.losses — in a 联防 a leaker pays for the survivors, not for its own battle's leaks, so the
  * client cannot work it out). The official words only, and only when they are true:
  *   生命值减少 −N  the round charged the viewer N (red);
- *   全员无伤！     nothing got through (`through` 0): nobody paid, true for every participant (mint);
- *   title alone   the 联防 leaked but the viewer was not charged (a helper, a spared leaker — 全员无伤！ would claim the
- *                 teammate who paid was unharmed too, and the official dialog has no other line; orange). Also the
+ *   完美作战！     nothing got through (`through` 0): nobody paid, true for every participant (mint);
+ *   title alone   the 联防 leaked but the viewer was not charged (a helper, a spared leaker — 完美作战！ would claim every
+ *                 enemy was stopped while a teammate paid, and the official dialog has no other line; orange). Also the
  *                 reading of a view without `losses`, which never falls back to the own battle's leaks.
  * A viewer `losses` does not list — a spectator seat, a player eliminated before the round — gets no box, as in a
  * round without 联防, where a viewer without a battle gets none (and no sound) [ASSUMED].
@@ -246,6 +303,11 @@ export function phaseTotalSeconds(pub, config, myId = null) {
   const num = (v) => (Number.isFinite(v) && v > 0 ? v : null);
   switch (pub.phase) {
     case PHASE.INFO_CHECK: return num(timers.infoCheck) ?? 25;
+    case PHASE.CUSTOM_CHECK: {
+      const steps = Array.isArray(timers.enterSteps) ? timers.enterSteps : [];
+      const step = steps.find((s) => s && s.step === 'CUSTOM_CHECK');
+      return num(step?.time) ?? 30;
+    }
     // one countdown: the current turn's (m.public.draft.turnSeconds = Match.BAND_TURN_SECONDS; user playtest #4 item 4)
     case PHASE.BAND_DRAFT: return num(pub.draft?.turnSeconds) ?? num(timers.bandTurn) ?? 30;
     case PHASE.BATTLE_CHECK: return num(timers.battleCheck) ?? 3;
