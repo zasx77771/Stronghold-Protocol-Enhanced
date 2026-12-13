@@ -1,3 +1,46 @@
+## 4.2.0 — 2026-12-13
+
+### 上游同步：0.4.2
+
+- 合并上游 `v0.4.2` 主线（`upstream/master @ 8c3c6696`，含 `v0.4.0` / `v0.4.1` / `v0.4.2` 与之后一条主题指南提交，PR #77）。
+  核心是第五个版本「规程·序列 I」（`act3autochess@V3_1` / `V3_1_1`）、官方界面主题与可露希尔主题导入包、统一的
+  「下载资源管理」入口（干员语音 / 下载素材 / 导入素材包 / 检查资源），以及房间、调配、简报界面的重做。
+- 15 个冲突文件按「整文件取上游新版 → 回贴增强最小改动」处理，逐文件对照见
+  [docs/ENHANCED-CHANGES.md](docs/ENHANCED-CHANGES.md) 第 6 节；上游新增的观战席上限、`CUSTOM_CHECK`、预览区与限伤等常量全部保留。
+
+### 增强适配
+
+- 插件兼容链支持 0.3 / 0.4 跨代运行：`UPSTREAM_APP_VERSION` 从同步期间临时固定的 `'0.4.2'` 还原为
+  「`0.` + `APP_VERSION` 的 `M.N`」推导公式（`4.2.0 → 0.4.2`）。0.4 插件由这个版本号判定，0.3 插件走上游
+  `APP_ALSO_RUNS` 兼容链；`shared/packs.js`、`shared/plugins/manifest.js`、`shared/plugins/catalog.js`、
+  `server/plugins/registry.js` 与 `server/studio` 模板的 `app` 区间都按它生成（0.4 线为 `>=0.4.0 <0.5.0`）。
+- `tools/local-extract/extract.py` 的皮肤提取插件版本区间改取上游应用版本：优先读 `shared/constants.js` 里写死的
+  `UPSTREAM_APP_VERSION`，没有时按 `package.json` 的 `M.N.R → 0.M.N` 映射，不再把增强版号写进 0.x 区间。
+- 标题页资源入口接入上游「下载资源管理」：增强侧原先引用的 `AssetDownloadButton` / `AssetImportButton` 已被上游取代，
+  按「已被上游取代」只保留上游实现；增强的左右两栏（`title-hero` + `title-side`）、服务器地址行与原生
+  WebSocket / TCP 切换、`applyConnection` 解析规则不变（`.title-main--reg` 改由 `.title-screen.is-reg-still .title-main` 承接）。
+
+### 新增功能
+
+- 标题画面与大厅支持一键读取剪贴板，填入服务器地址与同盟密钥：Windows 走 Tauri 剪贴板命令，Android 走原生桥，
+  浏览器用 Clipboard API；读不出内容或权限被拒时按现有提示口径回报，手填流程不变（PR #73）。
+  「读取剪贴板」按钮放在大厅选择同盟方式弹层的「最近的同盟」行，不挤密钥栏。
+
+### 文档与工程规范
+
+- 补充域名承载 WebSocket / TCP 的排查口径（`https://域名` 连接 WebSocket 映射为 `wss://域名/ws`；TCP 端口没有 TLS，
+  `https://` 地址不能走 TCP），并写明连接地址的合法格式（PR #72）。
+- 合并 PR 与正式发版的 CI 判据分开写：合并看失败项是否与本改动无关并经用户确认，发版要同一提交的 `test`
+  （ubuntu / windows × node 22 × 片 0–3）、`node24` 守卫、`tooling`、`golden` 与 `local-extract` 全绿
+  （PR #72，口径见 [docs/CI.md](docs/CI.md)）。
+
+### 发布形态
+
+- Windows 客户端、Android APK、精简服务端完整包与服务端增量包（覆盖最近 2 个基线）全部随本版重出。
+- **Android 签名**：本版沿用 `3.2.4` / `3.3.0` 的签名证书（SHA-256 `C2:26:E6:…:0B:6A`），从 `3.2.4` / `3.3.0` 可直接覆盖升级；
+  从 `3.2.3` 及更早的旧签名版本升级仍需先卸载重装。卸载会清空客户端的本地设置与素材缓存，账户与对局记录在服务端不受影响。
+- 产物大小与 SHA-256 待打包后写入 Release 说明与本地入账记录。
+
 ## 3.3.0 — 2026-10-25
 
 ### 上游同步：0.3.3

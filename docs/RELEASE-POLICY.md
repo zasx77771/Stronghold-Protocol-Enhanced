@@ -53,9 +53,9 @@
 5. `CHANGELOG.md` 有对应版本段落。
 6. 标签、Release 已创建；Release 说明含产物哈希，附了包就写清原因。
 7. 上一版若因环境限制没跑通完整测试，本版生成完整包时先补跑完整测试：全过就把结论记为正常，未过照实报告失败项。
-8. **CI 判据**：发版要求同一提交的四矩阵（ubuntu / windows × node 22 / 24）全绿；「PR 已合并」不等于「发版判据已满足」，合并时四矩阵仍在跑或仍红都必须如实说明。已知环境红（如 GitHub Windows runner 缺 `zip`/bsdtar 导致 `test/update-package.test.js` 的 zip reader 用例失败）要用同日基线的 run 对照取证，不能只报自己分支的红绿。
+8. **CI 判据**：发版要求同一提交的 `test`（ubuntu / windows × node 22 × 片 0–3）、`node24` 守卫、`tooling`、`golden` 与 `local-extract` 全绿（各任务的范围见 [CI.md](CI.md)）；「PR 已合并」不等于「发版判据已满足」，合并时这些任务仍在跑或仍红都必须如实说明。已知环境红（如 GitHub Windows runner 缺 `zip`/bsdtar 导致 `test/update-package.test.js` 的 zip reader 用例失败）要用同日基线的 run 对照取证，不能只报自己分支的红绿。
 
 ## 合并与发版的判据不同
 
-- 合并 PR 的判据：失败项已归因为与本改动无关，且用户单独确认。四矩阵仍在 pending 时经用户明确同意可以合并，但汇报里必须写明合并那一刻 CI 的真实状态。
+- 合并 PR 的判据：失败项已归因为与本改动无关，且用户单独确认。上述 CI 任务仍在 pending 时经用户明确同意可以合并，但汇报里必须写明合并那一刻 CI 的真实状态。
 - 发版的判据：上节清单，其中 CI 一项按第 8 条执行。不得用「PR 已经合并」顶替发版前的 CI 结论。

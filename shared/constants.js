@@ -5,20 +5,21 @@ import { N_ } from './i18n.js';
 export const PROTOCOL_VERSION = 1;
 /** Release version shown to players (title screen, server banner, /healthz). Kept equal to package.json "version"
  * (test/version.test.js); PROTOCOL_VERSION above is the separate wire-format number. */
-export const APP_VERSION = '3.3.0';
+export const APP_VERSION = '4.2.0';
 /** A development build (the public `dev` branch): the title screen, the boot banner and the README say so, and
  * tools/package.mjs refuses to build a release zip from it without --allow-dev. */
 export const DEV_BUILD = /-dev$/.test(APP_VERSION);
 /**
- * The upstream release this build tracks, written the upstream way (`0.M.N`): an enhanced release `M.N.R` maps to it
- * (3.2.0 → 0.3.2). Plugin and pack manifests state their `app` range against the official game, so every compatibility
- * check compares against this number; using the enhanced release number would reject every pack made for 0.3.x.
+ * The upstream release this build tracks, written the upstream way (`0.M.N`): derived from APP_VERSION, whose `M.N` is
+ * the upstream mainline and whose `R` is the enhanced revision (4.2.0 → 0.4.2, 3.2.0 → 0.3.2). Plugin and pack manifests
+ * state their `app` range against the official game, so every compatibility check compares against this number; using
+ * the enhanced release number would reject every pack made for 0.3.x.
  *
- * The v0.4.2 sync carries the 0.4.2 mainline while this working tree still calls itself 3.3.0 (the release PR bumps
- * APP_VERSION to 4.2.0, which maps to the same 0.4.2), so the tracked mainline is stated here instead of derived from
- * APP_VERSION, which would still say 0.3.3 and reject every plugin made for 0.4.x. The release PR puts the formula back.
+ * Kept derived, never stated: the v0.4.2 sync pinned it to '0.4.2' only because that working tree still called itself
+ * 3.3.0, and deriving there would have said 0.3.3 and rejected every plugin made for 0.4.x. Since 4.2.0 the formula is
+ * back and both lines pass the plugin check — 0.4 through this number, 0.3 through the upstream `APP_ALSO_RUNS` chain.
  */
-export const UPSTREAM_APP_VERSION = '0.4.2';
+export const UPSTREAM_APP_VERSION = `0.${APP_VERSION.split('-')[0].split('.').slice(0, 2).join('.')}`;
 /**
  * The plugin API levels this build supports (DESIGN §32, shared/plugins/manifest.js): a manifest 2 states the level it
  * is written for (`api`); a level outside min…current keeps the plugin out. The level rises when the data shapes, the

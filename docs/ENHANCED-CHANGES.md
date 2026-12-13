@@ -71,7 +71,7 @@ git diff --numstat upstream/master...ds-enhanced-mode | sort -rn      # 谁改�
 | --- | --- | --- | --- | --- |
 | `server/index.js` | 21 / 3 | 原生容器入口、TCP 监听接线 | 57 | 上游常改，接线块（放在 `eventLoop?.start()` 之前）必须整体保留 |
 | `server/net.js` | 6 / 3 | 代号长度放宽 | 31 | 与常量联动 |
-| `shared/constants.js` | 16 / 2 | 代号上限、`APP_VERSION` 与 `UPSTREAM_APP_VERSION` 映射 | 58 | 上游常改，注意别覆盖上游新常量。**0.4.2 同步期间 `UPSTREAM_APP_VERSION` 暂固定 `'0.4.2'`**（本地版本号仍是 3.3.0，发版 PR 升到 4.2.0 后换回推导公式） |
+| `shared/constants.js` | 16 / 2 | 代号上限、`APP_VERSION` 与 `UPSTREAM_APP_VERSION` 映射 | 58 | 上游常改，注意别覆盖上游新常量。**`UPSTREAM_APP_VERSION` 已在 4.2.0 还原为公式推导**（`0.` + `APP_VERSION` 的 `M.N`，`4.2.0 → 0.4.2`）；0.4.2 同步期间曾临时固定 `'0.4.2'`，是因为当时工作树还自称 3.3.0 |
 | `shared/packs.js` | 2 / 2 | 插件兼容链改用上游应用版本 | 5 | 与 plugins 三件套一起看 |
 | `shared/plugins/manifest.js` | 9 / 9 | 同上；`appCompatible` / `appVersionMatches` 的默认版本走 `UPSTREAM_APP_VERSION` | 31 | 上游 0.4 新增 `versions` 字段与 `APP_ALSO_RUNS` 兼容链，上游改清单时对照 |
 | `shared/plugins/catalog.js` | 3 / 3 | 同上（`entryStatus` / `annotateCatalog` 默认版本） | 5 | 小改 |
