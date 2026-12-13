@@ -2,7 +2,7 @@
 
 import { int, isObj } from './shared.js';
 import { diyPicks } from './diy.js';
-import { t } from '../../../../shared/i18n.js';
+import { t, N_ } from '../../../../shared/i18n.js';
 import { grantedBondsByMorph } from '../../../../shared/plugins/rules.js';
 
 
@@ -32,6 +32,22 @@ export function sortBonds(bonds, getBond = () => null) {
 }
 
 /**
+ * The top strip's discs in strip order (BondStrip): every bond with a member, layers or an active effect; a mode-off
+ * bond (`off`, grey 本局禁用 disc) only with members. A zero-count mapped row — a strategy that replaces a bond's
+ * effect adds that bond with count 0 so the popup can resolve it, also for a player with no member of it — is not a
+ * disc. A noStack bond hides its layer count; layers alone do not keep its disc. The strip popup's ‹ › walk this same
+ * list (teamPanel.js bondPopupNav), so › never opens a bond with no disc.
+ * @template {{bondId:string, active?:boolean, layers?:number, count?:number, tier?:number, off?:boolean}} B
+ * @param {B[]} bonds
+ * @param {(id:string)=>any} [getBond]
+ * @returns {B[]}
+ */
+export function stripBondList(bonds, getBond = () => null) {
+  return sortBonds(bonds, getBond).filter((b) => (b.off ? b.count > 0 : b.active || b.count > 0
+    || (!getBond(b.bondId)?.noStack && b.layers > 0)));
+}
+
+/**
  * Tier reached for a member count against ascending thresholds (downward bonds: active while count ≤ max).
  * @param {number} count
  * @param {number[]} thresholds
@@ -49,6 +65,63 @@ export function bondTier(count, thresholds, maxCount = null) {
 export function nextThreshold(count, thresholds) {
   for (const th of Array.isArray(thresholds) ? thresholds : []) if (count < th) return th;
   return null;
+}
+
+/**
+ * Whether the loaded version draws the official bond phase: the 规程 family (config.json `version.family` 'regulation',
+ * the test the HUD, the briefing and the sim already use — regHud.js regulationFamily). Its bonds carry the phase tables
+ * (tools/build-data.mjs writes `phaseType` for every bond). The four 盟约 periods (the default data and the act1 / act2
+ * version files) have none, and their recordings show no numeral above any disc, active or not, at any tier or layer
+ * count, and an active disc ringed by its first threshold (§37.342). The version is the signal, not the bond: a plugin
+ * bond follows the version it is played in.
+ * @param {any} config config.json (data.get('config'))
+ * @returns {boolean}
+ */
+export function bondPhased(config) {
+  return config?.version?.family === 'regulation';
+}
+
+/**
+ * The denominator of a bond's 在场 count: the FIRST threshold, in every version. The popup's 「👥 n/cap」, the strip
+ * disc's tooltip and the detail chip all use it, so the three never disagree. The official popup draws it so in both
+ * families (§37.342): 盟约 维多利亚 7/3 ✓ at 7 members (BV1yyC9BPEXV 1600 s; 投资人 4/3, 调和 1/1), and 规程 不屈
+ * 3/2 ✓ 阶段Ⅱ at 3 members with thresholds [2,3] (the official 规程 screenshot in PR #923, round 11) — not the next
+ * threshold or the top one. The tooltip and the chip have no official reference; they follow the popup.
+ * @param {number[]} thresholds
+ * @returns {number|null} null without thresholds
+ */
+export function bondCountCap(thresholds) {
+  return Array.isArray(thresholds) && Number.isFinite(thresholds[0]) ? thresholds[0] : null;
+}
+
+/**
+ * The stage numeral over an active bond disc and the popup's 阶段 tag (0 = none drawn; §37.341). 规程 draws the
+ * official bond phase level (client AutoChessBondItemModel.phaseLevel, ActAutoChessBondPhaseType): how many entries of
+ * the active effect's phase table (bonds.json / effects.json `phaseCounts`, the official bondPhaseCountList) the count
+ * reaches. STACK_COUNT counts the layers (temporary ones included [ASSUMED]); PEOPLE_COUNT counts the members (the
+ * entry's `tier` when it has one, so 调和's +1 and the 绝技 count stay the server's). For 助力 that tier counts the upper
+ * tiers by operators differing in name OR elite state (server bondsMeta.js); whether the official phase level counts
+ * the same way is not known [ASSUMED: no recording shows a 助力 disc]. NONE draws nothing. Reaching
+ * is ≥ [ASSUMED at the exact value: 「达到N层」, and 投资人 shows Ⅰ at 0 layers]. An inactive bond draws nothing, even
+ * past a milestone. A bond without a phase table in 规程 (a plugin bond) draws the member tier [ASSUMED].
+ * `phased` false (a 盟约 period: bondPhased) draws nothing at all, whatever the bond carries (§37.342: about 200 discs
+ * in 31 recordings of the four periods, none with a numeral).
+ * @param {{ active?: boolean, tier?: number, count?: number, layers?: number, tempLayers?: number }|null|undefined} entry
+ * @param {{ phaseType?: string|null, phaseCounts?: number[]|null }|null|undefined} phase the active effect's record (or the bond's)
+ * @param {boolean} [phased] the version draws the bond phase (bondPhased; default true)
+ * @returns {number}
+ */
+export function bondStage(entry, phase, phased = true) {
+  if (!phased || !isObj(entry) || !entry.active) return 0;
+  const n = (v) => (Number.isFinite(v) ? v : 0);
+  const counts = Array.isArray(phase?.phaseCounts) ? phase.phaseCounts : [];
+  const reached = (value) => counts.filter((c) => Number.isFinite(c) && value >= c).length;
+  switch (phase?.phaseType) {
+    case 'NONE': return 0;
+    case 'STACK_COUNT': return reached(n(entry.layers) + n(entry.tempLayers));
+    case 'PEOPLE_COUNT': return Number.isFinite(entry.tier) ? n(entry.tier) : reached(n(entry.count));
+    default: return n(entry.tier);
+  }
 }
 
 /**
@@ -285,7 +358,8 @@ export function memberHeadCount(rows, countsHand = false) {
 }
 
 /**
- * Banned-member count per bond (briefing / info drawer red badge).
+ * Banned-member count per bond (briefing tooltip / info drawer badge). matchInfoModel passes the greyed bonds only: a lit
+ * bond shows nobody banned, though 规程's core-priority ban can take members of a lit add-on (§37.396).
  * @param {any[]} bonds bonds.json records
  * @param {string[]} bannedChess
  * @returns {Map<string, number>}
@@ -318,13 +392,23 @@ export function disabledBondSets(pub, staticInactive = []) {
   return { drawn, off };
 }
 
+// the official briefing's line under 核心盟约 (2026-11 规程 recordings: 规程等级1, 极速模拟, 规程等级20)
+export const BOND_GROUP_HINT = N_('请选择一组在本次模拟中激活的盟约，未被选择的盟约将不会出现在本次模拟中');
+// Core-priority eligibility (gamedata.bondsExclude); official counterexample BV1hmWL6fEmQ 00:13 / 01:20.
+export const REGULATION_BOND_LEGEND = N_('有核心盟约的干员，仅当其核心盟约全部置灰时无法出现；仅有附加盟约的干员，仅当其附加盟约全部置灰时无法出现');
+// the chip on a 规程 briefing header (2026-11 recordings). The longer sentence stays the chip's title.
+export const REGULATION_LEGEND_CHIP = N_('部分盟约所含干员阵容不完整');
+
 /**
  * Briefing tooltip of a bond disc.
  * @param {string} name
  * @param {'off'|'drawn'|null} state from disabledBondSets
  * @param {number} bannedN banned operators of the bond
+ * @param {boolean} regulationCore whether this is a regulation core bond
  */
-export function briefingBondTip(name, state, bannedN = 0) {
+export function briefingBondTip(name, state, bannedN = 0, regulationCore = false) {
+  // 规程: only another lit core can retain a member of this grey core; a lit add-on cannot.
+  if (state && regulationCore) return t(N_('{name}：该核心盟约的干员无法出现，同属其他亮着的核心盟约的除外'), { name });
   if (state === 'off') return t('{name}：本局禁用（该盟约不会激活）', { name });
   if (state === 'drawn' || bannedN > 0) return bannedN ? t('{name}：部分盟约所含干员阵容不完整（{bannedN} 名干员无法出现）', { name, bannedN }) : t('{name}：部分盟约所含干员阵容不完整', { name });
   return name;

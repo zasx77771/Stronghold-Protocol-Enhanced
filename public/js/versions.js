@@ -19,10 +19,10 @@
 // data.js as it reads a gameplay plugin's content set.
 // Texts go through t() (docs/I18N.md).
 
-import { DEFAULT_VERSION, VERSIONS, versionById, versionSlug } from '../../shared/versions.js';
+import { DEFAULT_VERSION, LOBBY_DEFAULT_VERSION, VERSIONS, versionById, versionSlug } from '../../shared/versions.js';
 import { DIFFICULTIES, modeIdFor } from '../../shared/constants.js';
 import { t, N_ } from '../../shared/i18n.js';
-import { loadPref, savePref, store as appStore } from './store.js';
+import { loadPref, savePref, selectRoute, store as appStore } from './store.js';
 
 export { DEFAULT_VERSION, versionById, versionSlug };
 
@@ -40,9 +40,10 @@ export function storedLobbyVersion() {
 
 /**
  * welcome.versions as the page keeps it (protocol §2): entries of registry ids only, each `{ id, cs, family, label,
- * roomModes, default? }`, in the order the server sent (registry order); null without the key or when nothing is left.
+ * roomModes, i18n?, default? }` (`i18n`: the game-text languages the version ships), in the order the server sent
+ * (registry order); null without the key or when nothing is left.
  * @param {unknown} list
- * @returns {Array<{ id: string, cs: string, family: string, label: string, roomModes: string[], default?: true }> | null}
+ * @returns {Array<{ id: string, cs: string, family: string, label: string, roomModes: string[], i18n?: string[], default?: true }> | null}
  */
 export function sanitizeVersions(list) {
   if (!Array.isArray(list)) return null;
@@ -53,7 +54,8 @@ export function sanitizeVersions(list) {
     seen.add(e.id);
     const reg = versionById(e.id);
     const roomModes = Array.isArray(e.roomModes) ? e.roomModes.filter((m) => m === 'solo' || m === 'coop') : [...reg.roomModes];
-    out.push({ id: e.id, cs: e.cs, family: reg.family, label: reg.label, roomModes, ...(e.default === true ? { default: true } : {}) });
+    const i18n = Array.isArray(e.i18n) ? e.i18n.filter((l) => typeof l === 'string' && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(l)).slice(0, 8) : [];
+    out.push({ id: e.id, cs: e.cs, family: reg.family, label: reg.label, roomModes, ...(i18n.length ? { i18n } : {}), ...(e.default === true ? { default: true } : {}) });
   }
   return out.length ? out : null;
 }
@@ -169,14 +171,44 @@ export const VERSION_PERIODS = Object.freeze({
   'act2autochess@V2_1': { half: 'second', sub: 'V2_1', from: '2026-03-14', to: '2026-03-27' },
   act1autochess: { half: 'first', sub: 'V1_2', from: '2025-11-25', to: '2025-12-12' },
   'act1autochess@V1_1': { half: 'first', sub: 'V1_1', from: '2025-11-14', to: '2025-11-25' },
+  // 第三期上半: 序列Ⅰ opened 2026-11-08 16:00 (official notice of 11-08) and ran until the 2026-12-02 update
+  'act3autochess@V3_1': { half: 'regulation', sub: 'V3_1', from: '2026-11-08', to: '2026-12-02' },
+  // 第三期下半: the update (maintenance 2026-12-02 06:00–12:00; PRTS: 「【序列Ⅰ】更新调整」 12:00) onwards. No end date
+  // is announced: PRTS expects a 内容更新 in 2027-01, the 修订期 in 2027-03 and the end of 序列Ⅰ in 2027-05
+  'act3autochess@V3_1_1': { half: 'regulation', sub: 'V3_1_1', from: '2026-12-02', to: null },
 });
 
-const PERIOD_TEXT = { first: N_('官方「盟约·上半」{sub}（{from} – {to}）'), second: N_('官方「盟约·下半」{sub}（{from} – {to}）') };
+/**
+ * A list of versions (ids, or entries with an `id`) from the oldest official period to the newest: 第一期上半 at the top,
+ * 第三期下半 at the bottom (owner 2026-12-03: 「版本切换的地方一二三期按照顺序从上往下排」), by VERSION_PERIODS `from`. A version
+ * the table lacks keeps its place after them. A new array; the registry order itself stays (the server, goldens and the
+ * data build follow it). Used by the version picker and the stats screen's version filter.
+ * @param {readonly any[]} list
+ * @returns {any[]}
+ */
+export function inPeriodOrder(list) {
+  const from = (v) => VERSION_PERIODS[typeof v === 'string' ? v : v?.id]?.from ?? null;
+  return [...list].sort((a, b) => {
+    const fa = from(a);
+    const fb = from(b);
+    if (fa === fb) return 0;
+    if (fa === null) return 1;
+    if (fb === null) return -1;
+    return fa < fb ? -1 : 1;
+  });
+}
+
+const PERIOD_TEXT = { first: N_('官方「盟约·上半」{sub}（{from} – {to}）'), second: N_('官方「盟约·下半」{sub}（{from} – {to}）'),
+  regulation: N_('官方「卫戍协议·规程」{sub}（{from} – {to}）') };
+/** The line of a period still running (no `to`). */
+const PERIOD_OPEN_TEXT = { regulation: N_('官方「卫戍协议·规程」{sub}（{from} 起）') };
 
 /** The official period line of a version (VERSION_PERIODS), or '' for one the table lacks. @param {string} id */
 export function periodLine(id) {
   const p = VERSION_PERIODS[id];
-  return p ? t(PERIOD_TEXT[p.half], { sub: p.sub, from: p.from, to: p.to }) : '';
+  if (!p) return '';
+  if (!p.to && PERIOD_OPEN_TEXT[p.half]) return t(PERIOD_OPEN_TEXT[p.half], { sub: p.sub, from: p.from });
+  return t(PERIOD_TEXT[p.half], { sub: p.sub, from: p.from, to: p.to });
 }
 
 /**
@@ -189,8 +221,34 @@ export function periodLine(id) {
 export function offeredDifficulties(config, roomMode) {
   const modes = isObj(config?.modes) ? config.modes : null;
   if (!modes) return [...DIFFICULTIES];
-  const list = DIFFICULTIES.filter((d) => isObj(modes[modeIdFor(roomMode, d)]));
+  // a laddered room mode (规程's solo): the difficulties its modes have — its mode_single_funny is 极速模拟, not 标准
+  const ladder = ladderModes(config, roomMode);
+  const list = ladder ? DIFFICULTIES.filter((d) => ladder.some((m) => m.difficulty === d)) : DIFFICULTIES.filter((d) => isObj(modes[modeIdFor(roomMode, d)]));
   return list.length ? list : [...DIFFICULTIES];
+}
+
+/**
+ * The official modes of a laddered room mode — more than one per difficulty: 规程's solo plays 极速模拟 and 规程等级 1–20
+ * (the server's rule: server/versions.js laddered, server/lobby.js ladderMode) — in sortId order, each the config's mode
+ * with its `id`; null when the room mode has one mode per difficulty (every 盟约 version, 规程's co-op) or no config.
+ * @param {any} config @param {'solo' | 'coop'} roomMode
+ * @returns {any[] | null}
+ */
+export function ladderModes(config, roomMode) {
+  const modes = isObj(config?.modes) ? config.modes : null;
+  if (!modes) return null;
+  const type = roomMode === 'solo' ? 'SINGLE' : 'MULTI';
+  const list = Object.entries(modes).filter(([, m]) => isObj(m) && m.type === type).map(([id, m]) => ({ ...m, id }))
+    .sort((a, b) => (a.sortId ?? 0) - (b.sortId ?? 0) || (a.id < b.id ? -1 : 1));
+  return list.some((m) => m.id !== modeIdFor(roomMode, String(m.difficulty))) ? list : null;
+}
+
+/**
+ * A laddered room mode's mode to show: `pick` when the ladder has it, else the first of `difficulty`, else the first.
+ * @param {any[]} ladder @param {string | null} pick @param {string} difficulty
+ */
+export function ladderPick(ladder, pick, difficulty) {
+  return (ladder.find((m) => m.id === pick) ?? ladder.find((m) => m.difficulty === difficulty) ?? ladder[0])?.id ?? null;
 }
 
 /**
@@ -212,8 +270,63 @@ export function fallbackDifficulty(offered, d) {
  */
 export const needsContent = (room) => !!room && ((!!room.content && room.content.vanilla === false) || typeof room.version === 'string');
 
-/** The activity a version belongs to (its season: 第一期 / 第二期), the default's for an unknown id. @param {unknown} id */
+/** The activity a version belongs to (its season: 第一期 / 第二期 / 规程), the default's for an unknown id. @param {unknown} id */
 export const seasonOf = (id) => versionById(id)?.season ?? DEFAULT_VERSION;
+
+/** 规程's season id (the activity act3autochess). */
+export const REGULATION_SEASON = 'act3autochess';
+
+/**
+ * The version the start-up screens wear (the entry film, the title backdrop, the title music): this browser's lobby
+ * version as stored (`sp.pref.lobby.version`, the list not loaded yet), else 规程 — a first start opens on 规程, a later
+ * one on the version the lobby was left on (the owner, 2026-11-13). 规程 is the lobby default when that is a 规程 version
+ * (第三期下半 since the 2026-12-02 update), else the first 规程 version of the registry.
+ * @param {any} s the app store's state
+ */
+export function startupVersion(s) {
+  const pref = s?.lobbyVersion;
+  if (typeof pref === 'string' && versionById(pref)) return pref;
+  if (versionById(LOBBY_DEFAULT_VERSION)?.season === REGULATION_SEASON) return LOBBY_DEFAULT_VERSION;
+  return VERSIONS.find((v) => v.season === REGULATION_SEASON)?.id || DEFAULT_VERSION;
+}
+
+/**
+ * The version whose screen is up, the same branches musicSeason has always used. The title uses the start-up version
+ * (startupVersion: the stored lobby version, else 规程; the entry film, 盟约's and timed to that lobby track, plays only
+ * for a 盟约 start, ui/entryFilm.js). The lobby uses the lobby version, or the stored
+ * match's while 统计数据 replays it (`replayVersion`). A room — players and spectators — uses the room's version,
+ * including a game whose room is another version than the lobby. A game whose room is gone (settlement, `?replay`)
+ * uses the match frames' version.
+ * @param {any} s the app store's state
+ * @returns {string}
+ */
+export function musicVersion(s) {
+  const route = selectRoute(s);
+  if (route === 'title') return startupVersion(s);
+  if (route === 'lobby') {
+    if (typeof s?.replayVersion === 'string' && versionById(s.replayVersion)) return s.replayVersion;
+    return lobbyVersion(s);
+  }
+  if (s?.room) return roomVersion(s.room);
+  if (typeof s?.replayVersion === 'string' && versionById(s.replayVersion)) return s.replayVersion;
+  if (s?.match?.public || s?.match?.result) return matchFrameVersion(s.match);
+  return DEFAULT_VERSION;
+}
+
+/**
+ * The `audio.seasons` key for {@link musicVersion}. A version whose manifest lists `audio.seasons[<version id>]`
+ * (a sub-version whose banks differ from the season — 第三期下半) uses that id. Every other version uses its season,
+ * so an older manifest that only has season keys keeps reading those, and 第三期上半 keeps the season table.
+ * @param {any} s the app store's state
+ * @param {any} [manifest] data/assets.json. Absent, or without that id's table: the season.
+ * @returns {string}
+ */
+export function musicSeason(s, manifest = null) {
+  const id = musicVersion(s);
+  const table = manifest?.audio?.seasons;
+  if (typeof id === 'string' && table && typeof table === 'object' && table[id] && typeof table[id] === 'object') return id;
+  return seasonOf(id);
+}
 
 /**
  * Whether a version is the default's data (第二期下半) or another's — what `version` the records and logs carry (only a
@@ -221,3 +334,27 @@ export const seasonOf = (id) => versionById(id)?.season ?? DEFAULT_VERSION;
  * @param {unknown} id
  */
 export const isDefaultVersion = (id) => id == null || id === DEFAULT_VERSION;
+
+/**
+ * How far the data of another official version is on this page (content.js contentSet), for the screens that wait for it
+ * (the match, a replay): its own checked set (`kind: 'version'`), or the room's content set with gameplay plugins built
+ * on that version (`kind: 'plugins'`, its index names the version — §37.210, from PR #949): a 规程 room with plugins
+ * never loads the plain 规程 set, so a match there waited on 正在载入模拟数据… for ever. 'ready' for the default data.
+ * @param {any} c the contentSet state
+ * @param {string | null | undefined} version the version shown
+ * @param {string | null} [roomCs] the room's content set with gameplay plugins, when there is one
+ * @returns {'idle' | 'loading' | 'ready' | 'failed'}
+ */
+export function versionContentStatus(c, version, roomCs = null) {
+  if (!version || version === DEFAULT_VERSION) return 'ready';
+  if (!c) return 'loading';
+  if (c.kind === 'version' && c.version === version) return c.status;
+  if (c.kind === 'plugins' && roomCs && c.cs === roomCs) {
+    if (c.status === 'ready') return c.version === version ? 'ready' : 'loading';
+    return c.status;
+  }
+  return 'loading';
+}
+
+/** The room's content set with gameplay plugins (its cs), else null (versionContentStatus). @param {any} s */
+export const roomPluginCs = (s) => (s?.room?.content?.vanilla === false && typeof s.room.content.cs === 'string' ? s.room.content.cs : null);

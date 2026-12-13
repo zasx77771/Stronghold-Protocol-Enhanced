@@ -24,7 +24,9 @@ globalThis.fetch = async (url) => {
   }
 };
 
-const { matchInfoModel, MatchBondRow, MatchLegend, BannedOperators, MatchInfo, MatchInfoDialog } = await import('../../public/js/ui/matchInfo.js');
+const { matchInfoModel, MatchBondGroups, MatchBondRow, MatchLegend, BannedOperators, MatchInfo, MatchInfoDialog, regulationCoreAbsent, BondLackTag } = await import('../../public/js/ui/matchInfo.js');
+const { BondPopup } = await import('../../public/js/ui/bondStrip.js');
+const { EnemyDrawer } = await import('../../public/js/ui/enemyDrawer.js');
 const { MatchEnemies, factionDescId, leaderBlockOf } = await import('../../public/js/ui/matchEnemies.js');
 const { briefingBondTip } = await import('../../public/js/ui/gameLogic.js');
 const { BondDisc, Tooltip, Modal, Button, placeTooltip } = await import('../../public/js/ui/components.js');
@@ -72,9 +74,14 @@ test('matchInfoModel: the two greyed kinds, the briefing order, banned operators
   assert.ok(m.core.every((b) => b.isCore) && m.addon.every((b) => !b.isCore));
   // tiers 1, 1, 3, 5 — ties keep the server's order; the unknown id is dropped
   assert.deepEqual(m.banned, ['chess_char_1_17_a', 'chess_char_1_02_a', 'chess_char_3_09_a', 'chess_char_5_02_a']);
+  // banned members of the greyed bonds only (§37.396): 精准 is lit though 深靛 and 缇缇 are banned (规程's core-priority
+  // ban sends such payloads, §37.211), 炎 is lit with nobody banned — neither is counted
+  assert.deepEqual([...m.perBond.keys()].sort(), ['arcaneShip', 'sargonShip', 'steadShip']);
   assert.equal(m.perBond.get('arcaneShip'), 2, '深靛 + 海霓');
-  assert.equal(m.perBond.get('preciShip'), 2, '深靛 + 缇缇');
-  assert.equal(m.perBond.get('yanShip'), 0);
+  assert.equal(m.perBond.get('sargonShip'), 1, '缇缇');
+  assert.equal(m.perBond.get('steadShip'), 1, '角峰');
+  assert.equal(m.perBond.has('preciShip'), false);
+  assert.equal(m.perBond.has('yanShip'), false);
   // an older payload without drawnDisabledBonds: disabledBonds minus the static list
   const old = matchInfoModel({ disabledBonds: ['arcaneShip', 'sargonShip'] }, { bonds: data.list('bonds'), chess: (id) => data.lookup('chess', id), mode: MODE });
   assert.deepEqual([...old.sets.drawn], ['sargonShip']);
@@ -83,51 +90,60 @@ test('matchInfoModel: the two greyed kinds, the briefing order, banned operators
   assert.deepEqual([empty.bonds.length, empty.banned.length, empty.sets.drawn.size, empty.sets.off.size], [0, 0, 0, 0]);
 });
 
-test('MatchBondRow: greyed by state (✕ disc), the banned-member badge, the red ring on an enabled bond that lost members, the tip', () => {
+test('MatchBondRow: greyed by state (✕ when the mode never activates it, the official 阵容不完整 corner when drawn), the count in the tip; a lit bond shows nobody banned', () => {
   const m = model();
   const row = MatchBondRow({ title: '附加盟约', micro: 'ADD-ON BONDS', bonds: m.addon, model: m });
   assert.match(textOf(row), /附加盟约ADD-ON BONDS/);
   const cell = (id) => [...walk(row)].find((v) => v.props?.['data-bond'] === id);
   const disc = (id) => [...walk(cell(id))].find((v) => v.type === BondDisc);
-  const badge = (id) => [...walk(cell(id))].find((v) => hasClass(v, 'brief-bond__ban'));
   const tipOf = (id) => [...walk(row)].find((v) => v.type === Tooltip && v.key === id);
-  // 奥术: switched off by the mode — greyed, ✕, no tier, badge 2, tip 本局禁用
+  // §37.200: no count badge on a disc (it sat on the ✕); the count is in the tip
+  assert.equal([...walk(row)].some((v) => hasClass(v, 'brief-bond__ban')), false);
+  // 奥术: switched off by the mode — greyed, ✕, no corner, no tier, tip 本局禁用
   assert.ok(hasClass(cell('arcaneShip'), 'is-off') && !hasClass(cell('arcaneShip'), 'is-incomplete'));
-  assert.deepEqual([disc('arcaneShip').props.disabled, disc('arcaneShip').props.active, disc('arcaneShip').props.tier], [true, false, 0]);
-  assert.match(textOf(badge('arcaneShip')), /^2$/);
+  assert.deepEqual([disc('arcaneShip').props.disabled, disc('arcaneShip').props.active, disc('arcaneShip').props.tier], [true, false, undefined]);
+  assert.deepEqual([disc('arcaneShip').props.cross, disc('arcaneShip').props.tag], [true, null]);
   assert.equal(tipOf('arcaneShip').props.text, '奥术：本局禁用（该盟约不会激活）');
-  // 坚守: drawn (D) — greyed as well, marked incomplete, the 阵容不完整 tip
+  // 坚守: drawn (D) — greyed as well, marked incomplete: the official corner instead of the ✕, the 阵容不完整 tip
   assert.ok(hasClass(cell('steadShip'), 'is-off') && hasClass(cell('steadShip'), 'is-incomplete'));
+  assert.equal(disc('steadShip').props.cross, false);
+  assert.equal(disc('steadShip').props.tag?.type, BondLackTag);
   assert.equal(tipOf('steadShip').props.text, briefingBondTip('坚守', 'drawn', m.perBond.get('steadShip')));
   assert.match(tipOf('steadShip').props.text, /部分盟约所含干员阵容不完整/);
-  // 精准: enabled, but 2 of its members are banned — lit disc, red ring (is-partial), badge 2
-  assert.ok(!hasClass(cell('preciShip'), 'is-off') && hasClass(cell('preciShip'), 'is-partial'));
-  assert.deepEqual([disc('preciShip').props.disabled, disc('preciShip').props.active], [false, true]);
-  assert.match(textOf(badge('preciShip')), /^2$/);
-  assert.equal(tipOf('preciShip').props.text, '精准：部分盟约所含干员阵容不完整（2 名干员无法出现）');
-  // 助力: untouched — lit, no badge, the plain name
+  // 精准: lit, though 2 of its members are banned (深靛 through 奥术, 缇缇 through 萨尔贡 — 规程's core-priority ban,
+  // §37.211). The official briefing never marks a lit bond (the owner, 2026-11-30, asked why co-op still showed lit bonds
+  // with banned members — until §37.396 a red ring, 「（2 名干员无法出现）」 and the list): a lit disc, no corner, the
+  // plain name, no list
+  assert.ok(!hasClass(cell('preciShip'), 'is-off') && !hasClass(cell('preciShip'), 'is-partial'));
+  assert.deepEqual([disc('preciShip').props.disabled, disc('preciShip').props.active, disc('preciShip').props.cross, disc('preciShip').props.tag], [false, true, false, null]);
+  assert.equal(tipOf('preciShip').props.text, '精准');
+  assert.equal(tipOf('preciShip').props.aside, null);
+  assert.equal([...walk(row)].some((v) => hasClass(v, 'is-partial')), false, 'no lit disc carries a banned mark');
+  // 助力: untouched — lit, no mark, the plain name
   assert.ok(!hasClass(cell('deputShip'), 'is-off') && !hasClass(cell('deputShip'), 'is-partial'));
-  assert.equal(badge('deputShip'), undefined);
+  assert.deepEqual([disc('deputShip').props.cross, disc('deputShip').props.tag], [false, null]);
   assert.equal(tipOf('deputShip').props.text, '助力');
-  assert.equal(disc('deputShip').props.tier, DATA.bonds.deputShip.thresholds.length);
-  // the box beside the tip: one line per banned member (avatar, name, its bonds with this one highlighted); none ⇒ null
-  const aside = tipOf('preciShip').props.aside;
+  // no tier is reached before the match (§37.340 review): the disc carries none (the lit disc is the full ring anyway)
+  assert.equal(disc('deputShip').props.tier, undefined);
+  // the box beside a greyed bond's tip: one line per banned member (avatar, name, its bonds with this one highlighted)
+  const aside = tipOf('arcaneShip').props.aside;
   const ops = [...walk(aside)].filter((v) => hasClass(v, 'brief-bantip__op'));
-  const bannedPreci = DATA.bonds.preciShip.visibleMembers.filter((id) => PUB.bannedChess.includes(id));
-  assert.deepEqual(ops.map((v) => v.props['data-chess']), bannedPreci);
+  const bannedArcane = DATA.bonds.arcaneShip.visibleMembers.filter((id) => PUB.bannedChess.includes(id));
+  assert.equal(bannedArcane.length, 2);
+  assert.deepEqual(ops.map((v) => v.props['data-chess']), bannedArcane);
   for (const op of ops) {
     const c = DATA.chess[op.props['data-chess']];
-    assert.ok([...walk(op)].some((v) => v.type === UnitThumb && v.props.id === c.chessId));
+    assert.ok([...walk(op)].some((v) => v.type === UnitThumb && v.props.id === c.chessId && v.props.dim === true), 'a grey avatar, as in the banned grid (§37.457)');
     assert.match(textOf(op), new RegExp('^' + c.name));
-    assert.ok([...walk(op)].some((v) => hasClass(v, 'is-this') && textOf(v) === '精准'));
+    assert.ok([...walk(op)].some((v) => hasClass(v, 'is-this') && textOf(v) === '奥术'));
   }
   assert.equal(tipOf('deputShip').props.aside, null);
 });
 
-test('MatchLegend: the grey and the badge; "或本模式禁用" only when the mode switches bonds off', () => {
+test('MatchLegend: the grey; "或本模式禁用" only when the mode switches bonds off; no count badge to explain (§37.200)', () => {
   const t = textOf(MatchLegend({ model: model() }));
-  assert.match(t, /灰色：部分盟约所含干员阵容不完整（仍可通过其他盟约的干员或装备激活），或本模式禁用 · /);
-  assert.match(t, /该盟约中无法出现的干员数$/);
+  assert.match(t, /^灰色：部分盟约所含干员阵容不完整（仍可通过其他盟约的干员或装备激活），或本模式禁用$/);
+  assert.doesNotMatch(t, /该盟约中无法出现的干员数/);
   const hard = matchInfoModel({ drawnDisabledBonds: ['sargonShip'] }, SRC('mode_multi_hard'));
   assert.doesNotMatch(textOf(MatchLegend({ model: hard })), /本模式禁用/);
 });
@@ -144,7 +160,7 @@ test('BannedOperators: the count and dimmed avatars in tier order; none ⇒ 本�
   assert.equal([...walk(none)].filter((v) => v.type === UnitThumb).length, 0);
 });
 
-test('MatchInfoDialog retains the briefing bonds, enemy information, 关闭 and the status line', () => {
+test('MatchInfoDialog retains the briefing bonds, enemy information, the top-right close and the status line', () => {
   const m = model();
   const parts = MatchInfo({ model: m }).filter((v) => v && typeof v === 'object');
   assert.deepEqual(parts.map((v) => v.type), [MatchBondRow, MatchBondRow, MatchLegend, BannedOperators]);
@@ -161,10 +177,12 @@ test('MatchInfoDialog retains the briefing bonds, enemy information, 关闭 and 
   const inner = [...walk(dlg.props.children)].find((v) => v.type === MatchInfo);
   assert.equal(inner?.props.model, m, 'the very blocks of the briefing');
   assert.match(textOf(dlg.props.children), /本局没有特训敌人/);
-  const close = [...walk(dlg.props.actions)].find((v) => v.type === Button);
-  assert.equal(close.props.onClick, onClose);
-  assert.match(textOf(close), /关闭/);
+  // one close, the Modal's top-right ✕ (§37.457: 可露希尔's frame draws a ✕ there; a 关闭 at the bottom right confused)
+  assert.equal(dlg.props.closeX, true);
+  assert.equal(dlg.props.closeTestId, 'match-info-close');
+  assert.equal([...walk(dlg.props.actions)].find((v) => v.type === Button), undefined, 'no 关闭 in the footer');
   assert.match(textOf(dlg.props.actions), /轮到你决策/);
+  assert.equal(MatchInfoDialog({ open: true, onClose, model: m }).props.actions, null, 'no status: no footer');
   const shut = MatchInfoDialog({ open: false, onClose, model: m, enemies });
   assert.equal(shut.props.open, false);
   assert.equal([...walk(shut.props.children)].find((v) => v.type === MatchInfo), undefined, 'nothing built while closed');
@@ -356,9 +374,13 @@ test('draftInfoStatus: the dialog repeats the turn and its seconds (warning at �
 test('the briefing, the strategy draft and the in-game 本局信息 tab all read ui/matchInfo.js (no second copy to drift)', () => {
   const brief = read('public/js/screens/briefing.js');
   // (PR #643: the blocks one by one, each in its own section of the one column)
-  assert.match(brief, /import \{ MatchBondRow, MatchLegend, BannedOperators, matchInfoModel \} from '\.\.\/ui\/matchInfo\.js';/);
-  assert.match(brief, /<\$\{MatchBondRow\} title=\$\{t\('核心盟约'\)\} micro="CORE BONDS" bonds=\$\{info\.core\} model=\$\{info\} \/>/);
-  assert.match(brief, /<\$\{MatchBondRow\} title=\$\{t\('附加盟约'\)\} micro="ADD-ON BONDS" bonds=\$\{info\.addon\} model=\$\{info\} \/>\s*<\$\{MatchLegend\} model=\$\{info\} \/>/);
+  assert.match(brief, /import \{ MatchBondGroups, MatchBondRow, MatchLegend, BannedOperators, matchInfoModel, MatchBondDialog, regulationCoreAbsent \} from '\.\.\/ui\/matchInfo\.js';/);
+  // (choosing: the groups stay switchable through the briefing, the owner's recording of 2026-11-30)
+  assert.match(brief, /<\$\{MatchBondGroups\} choosing=\$\{true\} model=\$\{info\} onPick=\$\{pickGroup\} onBond=\$\{setBondId\}/);
+  assert.match(brief, /coreAbsent=\$\{regulationCoreAbsent\(info, bondId\)\}/);
+  const game = read('public/js/screens/game.js');
+  assert.match(game, /coreAbsent=\$\{regulationCoreAbsent\(bondInfo, bondPop\.bondId\)\}/);
+  assert.match(brief, /<\$\{MatchBondRow\} title=\$\{t\('附加盟约'\)\} micro="ADD-ON BONDS" bonds=\$\{info\.addon\} model=\$\{info\} onBond=\$\{setBondId\} \/>\s*<\$\{MatchLegend\} model=\$\{info\} \/>/);
   assert.match(brief, /<\$\{BannedOperators\} model=\$\{info\} \/>/);
   // (+ the viewer's 自选 pieces out of the shop: priv / diyData, 0.2.0 WE2)
   assert.match(brief, /const info = matchInfoModel\(pub, \{ bonds: gd\.list\('bonds'\), chess: gd\.chess, mode, priv, diyData: \{ chess: data\.get\('chess'\), backups: data\.get\('backups'\) \} \}\);/);
@@ -367,7 +389,8 @@ test('the briefing, the strategy draft and the in-game 本局信息 tab all read
   assert.match(brief, /<section class="brief-sec brief-sec--enemy" style="--i:1">\s*<\$\{MatchEnemies\} pub=\$\{pub\} gd=\$\{gd\} \/>\s*<\/section>/);
   assert.doesNotMatch(brief, /enemyIconUrl|factionIconUrl|brief-boss|brief-faction/, 'no own copy of the enemy section');
   const draft = read('public/js/screens/bandDraft.js');
-  assert.match(draft, /import \{ MatchInfoDialog, matchInfoModel \} from '\.\.\/ui\/matchInfo\.js';/);
+  assert.match(draft, /import \{ MatchInfoDialog, matchInfoModel, MatchBondDialog, regulationCoreAbsent \} from '\.\.\/ui\/matchInfo\.js';/);
+  assert.match(draft, /coreAbsent=\$\{regulationCoreAbsent\(info, bondId\)\}/);
   assert.match(draft, /const info = infoOpen \? matchInfoModel\(pub, \{ bonds: gd\.list\('bonds'\), chess: gd\.chess, mode, priv, diyData: \{ chess: data\.get\('chess'\), backups: data\.get\('backups'\) \} \}\) : null;/);
   // (PR #643: 本局信息 in the step header, beside the difficulty)
   assert.match(draft, /class="stephead__info" data-testid="match-info-open" aria-haspopup="dialog" onClick=\$\{\(\) => setInfoOpen\(true\)\}\n\s+title=\$\{t\('本局信息'\)\}><\$\{Icon\} name="search" \/><span>\$\{t\('本局信息'\)\}<\/span><\/button>/);
@@ -379,4 +402,138 @@ test('the briefing, the strategy draft and the in-game 本局信息 tab all read
   assert.match(drawer, /import \{ matchInfoModel, DiyBannedLine \} from '\.\/matchInfo\.js';/);
   assert.match(drawer, /matchInfoModel\(pub, \{\s*bonds: data\.list\('bonds'\), chess: \(id\) => data\.lookup\('chess', id\), mode: data\.get\('config'\)\?\.modes\?\.\[pub\?\.modeId\],/);
   assert.doesNotMatch(drawer, /bannedPerBond|disabledBondSets/, 'the drawer derives nothing on its own');
+});
+
+test('the in-game 本局信息 tab lists the greyed bonds with their banned counts, never a lit one (§37.396)', () => {
+  // the data's mode_multi_hard switches nothing off: 萨尔贡 and 坚守 are greyed (drawn); 奥术, 精准, 阿戈尔 and 谢拉格 stay lit
+  // though members of theirs are banned (深靛, 海霓, 缇缇, 角峰 — the payloads 规程's core-priority ban sends, §37.211).
+  // Until §37.396 the lit ones came in too, with a red ring and a count (the owner's co-op report of 2026-11-30).
+  for (const pub of [PUB, { ...PUB, bondDraw: 'regulation' }]) {
+    const drawer = EnemyDrawer({ tab: 'info', onTab() {}, pub, priv: null, onClose() {}, onEnemy() {}, onChess() {}, onBond() {} });
+    const tab = [...walk(drawer)].find((v) => typeof v.type === 'function' && v.type.name === 'InfoTab');
+    const body = tab.type(tab.props);
+    const chips = [...walk(body)].filter((v) => hasClass(v, 'ibond'));
+    assert.deepEqual(chips.map((v) => v.props['data-bond']).sort(), ['sargonShip', 'steadShip'], 'greyed bonds only');
+    assert.ok(chips.every((v) => hasClass(v, 'is-off') && !hasClass(v, 'is-partial')));
+    assert.ok(chips.every((v) => hasClass(v, 'ibond--disc') === (pub.bondDraw === 'regulation')));
+    const count = (id) => textOf([...walk(chips.find((v) => v.props['data-bond'] === id))].find((v) => hasClass(v, 'ibond__ban')));
+    assert.deepEqual([count('sargonShip'), count('steadShip')], ['1', '1'], '缇缇; 角峰');
+    // every banned operator stays in the flat list below, by tier
+    const listed = [...walk([...walk(body)].find((v) => hasClass(v, 'ibanned')))].filter((v) => v.type === UnitThumb).map((v) => v.props.id);
+    assert.deepEqual(listed, ['chess_char_1_17_a', 'chess_char_1_02_a', 'chess_char_3_09_a', 'chess_char_5_02_a']);
+  }
+});
+
+test('regulation groups render two choices, disable waiting controls and settle to the normal bond row', () => {
+  const pub = { ...PUB, bondDraw: 'regulation', bondChoice: { groups: [['yanShip'], ['sargonShip']], picked: null } };
+  const m = matchInfoModel(pub, SRC('mode_single_normal'));
+  let picked = null;
+  const v = MatchBondGroups({ model: m, onPick: idx => { picked = idx; } });
+  assert.match(textOf(v), /请选择一组在本次模拟中激活的盟约/);
+  const buttons = [...walk(v)].filter(v => v.type === Button);
+  assert.equal(buttons.length, 2);
+  buttons[1].props.onClick();
+  assert.equal(picked, 1);
+  const blocked = MatchBondGroups({ model: m, onPick() {}, disabled: true });
+  assert.ok([...walk(blocked)].filter(v => v.type === Button).every(v => v.props.disabled));
+  const settled = MatchBondGroups({ model: { ...m, choice: { ...m.choice, picked: 1 } }, onPick() {} });
+  assert.equal(settled.type, MatchBondRow);
+  assert.match(textOf(MatchLegend({ model: m })), /有核心盟约的干员，仅当其核心盟约全部置灰时无法出现；仅有附加盟约的干员，仅当其附加盟约全部置灰时无法出现/);
+  assert.equal(briefingBondTip('炎', 'drawn', 10, true), '炎：该核心盟约的干员无法出现，同属其他亮着的核心盟约的除外');
+});
+
+test('MatchBondGroups passes onBond to every core disc: both groups, the always-lit rest, the row after the pick, and a match with no choice', () => {
+  const seen = [];
+  const onBond = (id) => { seen.push(id); };
+  const pub = { bondDraw: 'regulation', bondChoice: { groups: [['yanShip'], ['sargonShip']], picked: null }, drawnDisabledBonds: [], disabledBonds: [], bannedChess: [] };
+  const m = matchInfoModel(pub, SRC('mode_single_normal'));
+  const open = MatchBondGroups({ model: m, onPick() {}, onBond });
+  // MatchBondRow is a function component and its vnode has no children, so walk() stops on the row.
+  // Calling it is what builds the discs (it uses no hooks).
+  const rows = [...walk(open)].filter((v) => v.type === MatchBondRow);
+  assert.ok(rows.length >= 3, 'both groups and the cores that sit in neither');
+  assert.ok(rows.every((row) => row.props.onBond === onBond));
+  const cells = rows.flatMap((row) => [...walk(row.type(row.props))].filter((v) => typeof v.props?.['data-bond'] === 'string' && [...walk(v)].some((x) => x.type === BondDisc)));
+  const ids = cells.map((cell) => cell.props['data-bond']);
+  assert.ok(ids.includes('yanShip') && ids.includes('sargonShip') && ids.includes('victoriaShip'));
+  for (const cell of cells) {
+    const disc = [...walk(cell)].find((v) => v.type === BondDisc);
+    assert.equal(typeof disc.props.onClick, 'function', cell.props['data-bond']);
+    disc.props.onClick();
+  }
+  assert.deepEqual(seen, ids);
+  const settled = MatchBondGroups({ model: { ...m, choice: { ...m.choice, picked: 1 } }, onPick() {}, onBond });
+  assert.equal(settled.type, MatchBondRow);
+  assert.equal(settled.props.onBond, onBond);
+  const plainModel = matchInfoModel({ ...PUB, bondChoice: null }, SRC('mode_multi_hard'));
+  const plain = MatchBondGroups({ model: plainModel, onPick() {}, onBond });
+  assert.equal(plain.type, MatchBondRow);
+  assert.equal(plain.props.onBond, onBond);
+  assert.equal(plain.props.bonds, plainModel.core);
+});
+
+test('a greyed regulation core card says its operators cannot appear; an unpicked group and an add-on do not', () => {
+  const priv = { board: [], hand: [] };
+  const card = (model, bondId, entry = null) => textOf(BondPopup({
+    bondId, entry, priv, onClose() {}, banned: model.banned,
+    off: model.sets.off.has(bondId), coreAbsent: regulationCoreAbsent(model, bondId),
+  }));
+  const before = matchInfoModel({
+    bondDraw: 'regulation', bondChoice: { groups: [['yanShip'], ['sargonShip']], picked: null },
+    drawnDisabledBonds: [], disabledBonds: [], bannedChess: [],
+  }, SRC('mode_single_normal'));
+  assert.equal(regulationCoreAbsent(before, 'yanShip'), false);
+  assert.equal(regulationCoreAbsent(before, 'sargonShip'), false);
+  const comparing = card(before, 'yanShip', { count: 0, layers: 0, tier: 0, active: false });
+  assert.doesNotMatch(comparing, /该核心盟约的干员无法出现/);
+  assert.doesNotMatch(comparing, /本模式下该盟约不会激活/);
+
+  const funny = matchInfoModel({
+    bondDraw: 'regulation', bondChoice: { groups: [['yanShip'], ['sargonShip']], picked: null },
+    drawnDisabledBonds: [], disabledBonds: [], bannedChess: [], modeId: 'mode_single_funny',
+  }, SRC('mode_single_funny'));
+  assert.equal(funny.stateOf('egirShip'), 'off');
+  assert.equal(regulationCoreAbsent(funny, 'egirShip'), true);
+  assert.equal(regulationCoreAbsent(funny, 'arcaneShip'), false, 'an add-on keeps the covenant rule');
+  const modeOff = card(funny, 'egirShip', { count: 0, layers: 0, tier: 0, active: false });
+  assert.match(modeOff, /阿戈尔：该核心盟约的干员无法出现，同属其他亮着的核心盟约的除外/);
+  assert.doesNotMatch(modeOff, /本模式下该盟约不会激活/);
+  assert.doesNotMatch(modeOff, /仍可能因所属的其他盟约出现/);
+  const addon = card(funny, 'arcaneShip');
+  assert.match(addon, /本模式下该盟约不会激活（其干员仍可能因所属的其他盟约出现）/);
+  assert.doesNotMatch(addon, /该核心盟约的干员无法出现/);
+
+  const after = matchInfoModel({
+    bondDraw: 'regulation', bondChoice: { groups: [['yanShip'], ['sargonShip']], picked: 0 },
+    drawnDisabledBonds: ['sargonShip'], disabledBonds: ['sargonShip'], bannedChess: [],
+  }, SRC('mode_single_normal'));
+  assert.equal(after.stateOf('sargonShip'), 'drawn');
+  assert.equal(regulationCoreAbsent(after, 'sargonShip'), true);
+  assert.equal(regulationCoreAbsent(after, 'yanShip'), false);
+  const drawn = card(after, 'sargonShip', { count: 0, layers: 0, tier: 0, active: false });
+  assert.match(drawn, /萨尔贡：该核心盟约的干员无法出现，同属其他亮着的核心盟约的除外/);
+  assert.doesNotMatch(drawn, /仍可能因所属的其他盟约出现/);
+  assert.doesNotMatch(card(after, 'yanShip', { count: 1, layers: 2, tier: 1, active: true }), /该核心盟约的干员无法出现/);
+
+  const cov = model();
+  assert.equal(cov.regulation, false);
+  assert.equal(regulationCoreAbsent(cov, 'sargonShip'), false);
+  assert.equal(regulationCoreAbsent(cov, 'arcaneShip'), false);
+  assert.doesNotMatch(card(cov, 'sargonShip', { count: 0, layers: 0, tier: 0, active: false }), /该核心盟约的干员无法出现/);
+});
+
+test('规程 briefing rows: only the bonds the mode loads, lit discs before greyed ones; 盟约 keeps every bond in order', () => {
+  const bonds = [
+    { bondId: 'a', isCore: true, bondOrder: 1 }, { bondId: 'b', isCore: true, bondOrder: 2 }, { bondId: 'c', isCore: true, bondOrder: 3 },
+    { bondId: 'x', isCore: false, bondOrder: 4 }, { bondId: 'y', isCore: false, bondOrder: 5 }, { bondId: 'z', isCore: false, bondOrder: 6 },
+  ];
+  const mode = { inactiveBondIds: ['c', 'z'] };
+  const ids = (list) => list.map((b) => b.bondId);
+  const reg = matchInfoModel({ bondDraw: 'regulation', disabledBonds: ['a', 'x'] }, { bonds, mode });
+  assert.deepEqual(ids(reg.core), ['b', 'a'], 'c (fixed inactive) left out, the greyed a after the lit b');
+  assert.deepEqual(ids(reg.addon), ['y', 'x']);
+  assert.deepEqual(ids(reg.bonds), ['a', 'b', 'c', 'x', 'y', 'z'], 'the full list stays for lookups');
+  const covenant = matchInfoModel({ disabledBonds: ['a', 'x'] }, { bonds, mode });
+  assert.deepEqual(ids(covenant.core), ['a', 'b', 'c']);
+  assert.deepEqual(ids(covenant.addon), ['x', 'y', 'z']);
 });

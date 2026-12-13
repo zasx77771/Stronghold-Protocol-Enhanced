@@ -34,6 +34,44 @@ versionCode），写完后按上面同一套规则复校验。不带版本参数
 - 粘贴的邀请链接若自带 `tcp://`，其传输方式覆盖切换按钮的选择。完整规则见 [NATIVE-RECONSTRUCTION.md](NATIVE-RECONSTRUCTION.md) R-008。
 - 原生外壳的「复制链接」不再分享壳自己的来源：TCP 给 `tcp://主机:端口/?room=`，WebSocket 给服务器网页地址 `http://主机:端口/?room=`；没有服务器地址时提示先填写（R-009）。
 
+## 同步上游 0.4.2 主线（2026-12-13，合并提交 `fbc5600c`）
+
+上游主线已到 `upstream/master @ 8c3c6696`（含 `v0.4.0` / `v0.4.1` / `v0.4.2` 及之后 1 条主题指南提交；核心是第五个版本
+「规程·序列 I」、界面主题与主题包、统一的「下载资源管理」入口、插件 `versions` 字段），同步分支 `sync/upstream-0.4.2`
+已把 15 个冲突文件按「取上游新版 → 回贴增强小改动」合完，细节见 [ENHANCED-CHANGES.md](ENHANCED-CHANGES.md) 第 6 节。
+**本轮未升正式版本**：「版本与分支」表的 `3.3.0` / `0.3.3` 仍是已发布状态，工作树版本号保持 `3.3.0`、
+`release-policy.json` 仍写 `0.3.3`，`node tools/release-policy.mjs` 通过。
+
+增强侧需要注意的四处适配：
+
+- 版本映射：`UPSTREAM_APP_VERSION` 在同步期间**固定为 `'0.4.2'`**（本地仍 `3.3.0`，从 `APP_VERSION` 推导会得 `0.3.3`，
+  把 0.4 插件全判成不兼容）。0.3 插件靠上游 `APP_ALSO_RUNS['0.4'] = ['0.3.9999']` 继续通过。发版 PR 升到 `4.2.0` 后换回推导公式。
+- 标题页：上游 0.4 用 `ResourceManagerButton`（「下载资源管理」：干员语音 / 下载素材 / 导入素材包 / 检查资源）取代了增强侧引用的
+  `AssetDownloadButton` / `AssetImportButton`，两个导出已不存在——按「已被上游取代」只保留上游实现；增强的左右两栏、服务器地址行与
+  原生 WebSocket/TCP 切换、`applyConnection` 解析规则不变。`title-main--reg` 改由 `.title-screen.is-reg-still .title-main` 承接。
+- 规程 / 插件：插件清单新增 `versions` 字段；增强侧的兼容检查默认版本一律走 `UPSTREAM_APP_VERSION`，`server/studio` 模板生成的
+  `app` 区间也取它（0.4 线为 `>=0.4.0 <0.5.0`）。
+- 调配界面：本地配队仍有两个入口（经典视图 `loadout-presets`、卡片视图「更多」`loadout-presets-more`），`loadoutStore.get().entries`
+  仍是 chess 键视图，`sp.pref.loadout` 的 v2 口径未变。
+
+验证（本机非沙箱，同一提交 `fbc5600c`）：
+
+| 项目 | 结果 |
+| --- | --- |
+| 版本 / 原生契约 | `release-policy` 通过（upstream 0.3.3, local 3.3.0, versionCode 36）；`check-native-compat` OK |
+| i18n | `i18n check --all --strict`：四语言各 2827 / 2827 条，100%，0 missing / 0 errors |
+| 守卫 / 静态检查 | `npm run test:guards` 28/28；`npm run lint` 0 error / 154 warning；`typecheck`、`check:imports` 通过 |
+| golden | 全部通过（roster 49 / bonds 46 / fields 22 / matches 21 / standins 10 / diy 143） |
+| 定向测试 | `test/native/*` + `connection` 46/46；主题相关 20/20；15 个核心测试文件 1074 通过 / 1 跳过（无 symlink 权限）/ 1 失败 |
+| 失败项 | `test/plugins/versions.test.js:243` 的 regulation sandbox 用例报 `ERR_ACCESS_DENIED scripts --allow-fs-read`，隔离复测同因，需 CI 四矩阵复核 |
+
+**未完成 / 待验收**
+
+- 完整 `npm run ci` 未跑；发版判据仍是同一提交的 CI 四矩阵（ubuntu / windows × Node 22 / 24）全绿。
+- 未升版本号、未重打 Windows 客户端与 Android APK；桌面 + TCP + 可用 Android 客户端的真机走查尚未进行。
+- 同步 PR 需先经用户确认合并回 `ds-enhanced-mode`；发版 PR 再改 `package.json`、`release-policy.json`（`upstreamMainlineVersion`
+  与 `androidVersionCode`）并把 `UPSTREAM_APP_VERSION` 换回推导公式。
+
 ## 同步上游 0.3.3（2026-10-24，合并提交 `be43a420`）
 
 上游 v0.3.3 完整包对应的代码已合入同步分支 `sync/upstream-0.3.3`，15 个冲突文件全部按「取上游新版 → 回贴增强小改动」处理，

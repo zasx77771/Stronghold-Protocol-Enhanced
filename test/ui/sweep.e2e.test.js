@@ -193,6 +193,14 @@ test('S.W.E.E.P.: paused entry animations keep the report, selections and codex 
           if (mode === 'disabled') style = await c.page.addStyleTag({ content: '* { animation: none !important; transition: none !important; }' });
           if (mode === 'reduced-motion') await c.page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
           await c.click('.lobby-sweep');
+          // rc8 (§37.395 / §37.413): the lobby under the full-screen report is not drawn (its GPU tiles), the report itself is
+          const covered = await c.page.evaluate(() => {
+            const hub = document.querySelector('.lobby-hub');
+            const kids = [...hub.children].filter((el) => !el.classList.contains('modal'));
+            return { marked: kids.every((el) => el.hasAttribute('data-covered')), hidden: kids.every((el) => getComputedStyle(el).visibility === 'hidden'),
+              bg: getComputedStyle(document.querySelector('.app-bg')).visibility, report: getComputedStyle(document.querySelector('.sw')).visibility };
+          });
+          assert.deepEqual(covered, { marked: true, hidden: true, bg: 'hidden', report: 'visible' });
           for (const [tab, label] of [['bands', '策略'], ['bonds', '盟约'], ['enemies', '敌方']]) {
             await c.click('.sw-tab', label);
             await c.page.waitForFunction((tab) => document.querySelector('.sw-body')?.dataset.tab === tab
@@ -222,8 +230,10 @@ test('S.W.E.E.P.: paused entry animations keep the report, selections and codex 
               await data.setLocale(data.locale() === 'zh' ? 'en' : 'zh', []);
               await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
               const now = box.getAnimations({ subtree: true });
+              // (a transition that ran out meanwhile is not dropped: under reduced motion the tab's 1 ms colour fades
+              // finish within the two frames; a remount cancels — playState 'idle' — and still fails)
               return box === document.querySelector('.sw') && detail === document.querySelector('.sw-detail')
-                && animations.every((a) => now.includes(a));
+                && animations.every((a) => now.includes(a) || a.playState === 'finished');
             });
             assert.ok(retained, 'data updates retain the report, detail and running animations');
             await freeze();
@@ -242,6 +252,10 @@ test('S.W.E.E.P.: paused entry animations keep the report, selections and codex 
           await c.page.waitForFunction((name) => document.querySelector('.sw-cd__name')?.textContent.includes(name), {}, lastEnemy);
           await freeze();
           await assertPainted(c, '.sw-cd__name, .sw-stat');
+          // nothing in the report loops (rc8: the mist's endless drift kept large GPU layers alive); reduced motion and
+          // disabled leave no animation at all
+          assert.equal(await c.page.$eval('.sw', (el) => el.getAnimations({ subtree: true })
+            .filter((a) => a.effect?.getTiming?.().iterations === Infinity).length), 0, 'no looping animation');
           if (mode === 'reduced-motion' || mode === 'disabled') {
             assert.equal(await c.page.$eval('.sw', (el) => el.getAnimations({ subtree: true }).length), 0);
           }

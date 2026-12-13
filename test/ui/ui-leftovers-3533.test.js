@@ -111,7 +111,8 @@ test('the other event screens at a big 文字大小: 成就统计\'s banner, the
   assert.match(css('public/css/screens/game.css'), /\.gtop__net \.ping \{ height: auto; min-height: \.32rem; padding-top: 1px; padding-bottom: 1px; \}/);
   const lo = css('public/css/screens/loadout.css');
   assert.match(lo, /\.lo-top__note \{ margin: 0; max-width: min\(8\.4rem, 100%\);/);
-  assert.match(lo, /\.lo-bbar__tiers \{[^}]*padding-top: max\(\.24rem, calc\(17px \* var\(--sp-ui, 1\)\)\); \}/);
+  // (the bottom bar's 自选 badges gave way to the index at the right, §37.400: its labels shorten instead of overflowing)
+  assert.match(lo, /\.lo-idx__label \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/);
   assert.match(block(lo, '@media (max-height: 520px) {\n  .lo-deck'), /\.lo-diy__frame \{ width: 46%; \}/);
   const lobby = css('public/css/screens/lobby.css');
   assert.match(lobby, /\.ally-card__bar small \{[^}]*min-width: min\(100%, 10em\); white-space: normal; text-align: right;/);
@@ -122,5 +123,6 @@ test('the other event screens at a big 文字大小: 成就统计\'s banner, the
 test('the draft\'s name cards fall back to the default picture when an outfit\'s fails, as the seat cards do', () => {
   const js = readFileSync(path.join(ROOT, 'public/js/screens/bandDraft.js'), 'utf8');
   assert.match(js, /const art = seatArtSrc\(arts, badArt\);/);
-  assert.match(css('public/css/screens/draft.css'), /\.dorder__art \{[^}]*object-fit: cover; object-position: 50% 16%;/);
+  // #886: the browser portrait regression checks that this crop keeps eyes through chin visible.
+  assert.match(css('public/css/screens/draft.css'), /\.dorder__art \{[^}]*object-fit: cover; object-position: 50% 40%;/);
 });

@@ -44,7 +44,8 @@
   animation: pg-left 420ms var(--pg-ease) backwards; animation-delay: calc(180ms + var(--i, 0) * 70ms); }
 .dorder__card { position: relative; height: 100%; display: flex; align-items: center; gap: .16rem; min-width: 0; padding: 0 .16rem 0 .2rem; overflow: hidden;
   background: linear-gradient(90deg, #1d2223, #262b2c); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
-.dorder__art { position: absolute; inset: 0 0 0 28%; width: 72%; height: 100%; object-fit: cover; object-position: 50% 16%; opacity: .62; pointer-events: none;
+/* [ASSUMED] Shared portrait framing: 40% keeps the face of the shipped vertical portraits in this short row (#886). */
+.dorder__art { position: absolute; inset: 0 0 0 28%; width: 72%; height: 100%; object-fit: cover; object-position: 50% 40%; opacity: .62; pointer-events: none;
   -webkit-mask: linear-gradient(90deg, transparent, #000 45%); mask: linear-gradient(90deg, transparent, #000 45%); }
 .dorder__face { position: relative; flex: none; }
 .dorder .pavatar { --pa: .9rem; box-shadow: 0 0 0 .03rem #e6e9e9; border: 0; }
@@ -62,15 +63,15 @@
 .dorder__box.is-wait .icon { width: .52rem; height: .52rem; }
 .dorder__box.is-cur { background: linear-gradient(180deg, #f2f4f4, #cdd1d1); color: #15191a; box-shadow: 0 0 0 .03rem #fff, 0 .04rem .14rem rgba(0, 0, 0, .55); }
 .dorder__box.is-cur .icon { width: .46rem; height: .46rem; }
-.dorder__box.is-band { cursor: pointer; overflow: hidden; background: radial-gradient(circle at 50% 40%, #1f4a40, #0c1513 75%); box-shadow: inset 0 0 0 1px rgba(120, 240, 205, .25); }
+.dorder__box.is-band { cursor: var(--sp-cursor-pointer, pointer); overflow: hidden; background: radial-gradient(circle at 50% 40%, #1f4a40, #0c1513 75%); box-shadow: inset 0 0 0 1px rgba(120, 240, 205, .25); }
 .dorder__box.is-band .bandicon { --bi: 100%; width: 100%; height: 100%; background: transparent; }
 .dorder__box.is-band:hover { box-shadow: inset 0 0 0 2px var(--mint-400); }
 .dorder__zoom { position: absolute; left: 50%; bottom: .04rem; width: .3rem; height: .3rem; transform: translateX(-50%); color: #fff; filter: drop-shadow(0 0 2px #000); }
 .dorder__check { width: .44rem; height: .44rem; display: grid; place-items: center; }
-.dorder.is-done .dorder__check { border: .03rem solid var(--mint-400); border-radius: .06rem; background: rgba(23, 249, 183, .12); color: var(--mint-400); box-shadow: 0 0 .14rem rgba(23, 249, 183, .45); }
+.dorder.is-done .dorder__check { border: .03rem solid var(--mint-400); border-radius: .06rem; background: rgba(23, 249, 183, .12); background: color-mix(in srgb, var(--mint-glow) 12%, transparent); color: var(--mint-400); box-shadow: 0 0 .14rem rgba(23, 249, 183, .45); box-shadow: 0 0 .14rem color-mix(in srgb, var(--mint-glow) 45%, transparent); }
 .dorder__check .icon { width: 80%; height: 80%; }
 /* the doctor deciding: a mint frame around card + box, ▶ on the left */
-.dorder.is-cur .dorder__card { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1), 0 0 0 .03rem var(--mint-400), 0 0 .22rem rgba(23, 249, 183, .3); }
+.dorder.is-cur .dorder__card { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1), 0 0 0 .03rem var(--mint-400), 0 0 .22rem rgba(23, 249, 183, .30); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1), 0 0 0 .03rem var(--mint-400), 0 0 .22rem color-mix(in srgb, var(--mint-glow) 30%, transparent); }
 .dorder.is-cur::before { content: ''; position: absolute; left: -.26rem; top: 50%; transform: translateY(-50%); border: .09rem solid transparent; border-left: .13rem solid var(--mint-400); border-right: 0;
   animation: dorder-mark 1.2s ease-in-out infinite; }
 @keyframes dorder-mark { 50% { transform: translate(-.05rem, -50%); } }
@@ -96,6 +97,18 @@
   padding: .24rem .3rem .4rem; background: linear-gradient(180deg, rgba(18, 22, 22, .6), rgba(10, 12, 12, .3)); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06);
   scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .3) transparent;
 }
+/* 规程's section headers (泛用型策略 / 盟约型策略, bandType): the icon in a small box, then the caption in brackets across
+   the four columns, as the official draft */
+.draft-grid__sec { grid-column: 1 / -1; display: flex; align-items: center; gap: .1rem; margin-top: .08rem; padding: .03rem .04rem;
+  font-size: calc(.17 * var(--t)); font-weight: 700; color: rgba(225, 240, 236, .92);
+  background: linear-gradient(90deg, rgba(255, 255, 255, .07), transparent 75%); }
+.draft-grid__sec .icon { box-sizing: content-box; width: calc(.15 * var(--t)); height: calc(.15 * var(--t)); padding: .04rem;
+  color: rgba(225, 240, 236, .92); background: rgba(255, 255, 255, .12); border-radius: .03rem; }
+.draft-grid__sec span { position: relative; padding: 0 .1rem; }
+.draft-grid__sec span::before, .draft-grid__sec span::after { content: ''; position: absolute; top: -.02rem; bottom: -.02rem; width: .05rem;
+  border: .02rem solid rgba(225, 240, 236, .7); }
+.draft-grid__sec span::before { left: 0; border-right: 0; }
+.draft-grid__sec span::after { right: 0; border-left: 0; }
 .dband, .dorder__box, .draft-skip, .stephead__info { border: 0; font: inherit; }
 .dband {
   position: relative; aspect-ratio: 1; padding: 0; color: var(--text-md); background: #0e1212;
@@ -121,11 +134,11 @@
     linear-gradient(var(--c), var(--c)) top right / var(--l) var(--w) no-repeat, linear-gradient(var(--c), var(--c)) top right / var(--w) var(--l) no-repeat,
     linear-gradient(var(--c), var(--c)) bottom left / var(--l) var(--w) no-repeat, linear-gradient(var(--c), var(--c)) bottom left / var(--w) var(--l) no-repeat,
     linear-gradient(var(--c), var(--c)) bottom right / var(--l) var(--w) no-repeat, linear-gradient(var(--c), var(--c)) bottom right / var(--w) var(--l) no-repeat;
-  filter: drop-shadow(0 0 .06rem rgba(23, 249, 183, .7)); animation: dband-sel 220ms var(--pg-ease) backwards; }
+  filter: drop-shadow(0 0 .06rem rgba(23, 249, 183, .70)); filter: drop-shadow(0 0 .06rem color-mix(in srgb, var(--mint-glow) 70%, transparent)); animation: dband-sel 220ms var(--pg-ease) backwards; }
 @keyframes dband-sel { from { opacity: 0; transform: scale(1.12); } }
 .dband.is-sel::after { content: ''; position: absolute; left: 50%; bottom: -.2rem; transform: translateX(-50%); border: .08rem solid transparent; border-bottom: .1rem solid var(--mint-400); border-top: 0; }
 .dband__selmark { position: absolute; left: 0; right: 0; top: .08rem; text-align: center; font-family: var(--font-num); font-size: calc(.12 * var(--t)); letter-spacing: .1em; color: var(--mint-400); text-shadow: 0 0 3px #000; pointer-events: none; }
-.dband.is-mine { box-shadow: 0 0 0 .04rem var(--mint-400), 0 0 .2rem rgba(23, 249, 183, .35); }
+.dband.is-mine { box-shadow: 0 0 0 .04rem var(--mint-400), 0 0 .2rem rgba(23, 249, 183, .35); box-shadow: 0 0 0 .04rem var(--mint-400), 0 0 .2rem color-mix(in srgb, var(--mint-glow) 35%, transparent); }
 /* 已被选择: dimmed, a red band across the lower third */
 .dband.is-taken { cursor: not-allowed; }
 .dband.is-taken .dband__frame { filter: grayscale(.7) brightness(.55); }
@@ -242,7 +255,7 @@
   50% { opacity: .9; filter: brightness(1.5); clip-path: polygon(0 0, 100% 0, 100% 100%, .5rem 100%, 0 calc(100% - .5rem)); } }
 .draft-done__art { grid-column: 1; grid-row: 1; justify-self: center; }
 .draft-done__head { grid-column: 2; grid-row: 1; align-self: center; display: flex; flex-direction: column; }
-.draft-done__title { margin: 0; font-size: calc(.6 * var(--t)); font-weight: 900; letter-spacing: .04em; color: var(--mint-400); text-shadow: 0 0 .16rem rgba(23, 249, 183, .35); }
+.draft-done__title { margin: 0; font-size: calc(.6 * var(--t)); font-weight: 900; letter-spacing: .04em; color: var(--mint-400); text-shadow: 0 0 .16rem rgba(23, 249, 183, .35); text-shadow: 0 0 .16rem color-mix(in srgb, var(--mint-glow) 35%, transparent); }
 .draft-done__name { font-size: calc(.36 * var(--t)); color: #f2f4f4; }
 .draft-done__hp { grid-column: 1; grid-row: 2; }
 .draft-done__desc { grid-column: 1 / -1; grid-row: 3; margin: .2rem 0 0; padding: 0 .3rem; font-size: calc(.24 * var(--t)); line-height: 1.55; color: #eef2f2; }
@@ -257,13 +270,13 @@
 @keyframes dturn-glass { 0%, 40% { transform: rotate(0); } 50%, 90% { transform: rotate(180deg); } 100% { transform: rotate(180deg); } }
 .dturn.is-turn { flex-direction: column; align-items: flex-end; gap: .06rem; animation: pg-right 380ms var(--pg-ease) backwards; }
 .dturn__go { display: flex; align-items: center; gap: .16rem; }
-.dturn__go b { white-space: nowrap; font-size: min(calc(.4 * var(--t)), .5rem); /* a larger 文字大小 wrapped it over the header on phones */ font-weight: 900; letter-spacing: .06em; color: var(--mint-400); text-shadow: 0 0 .14rem rgba(23, 249, 183, .4); }
+.dturn__go b { white-space: nowrap; font-size: min(calc(.4 * var(--t)), .5rem); /* a larger 文字大小 wrapped it over the header on phones */ font-weight: 900; letter-spacing: .06em; color: var(--mint-400); text-shadow: 0 0 .14rem rgba(23, 249, 183, .40); text-shadow: 0 0 .14rem color-mix(in srgb, var(--mint-glow) 40%, transparent); }
 .dturn__finger { width: .42rem; height: .42rem; color: var(--mint-400); object-fit: contain; animation: dturn-finger 1s ease-in-out infinite; }
 @keyframes dturn-finger { 50% { transform: translateX(.05rem); } }
 .draft-skip { display: inline-flex; align-items: center; gap: .1rem; height: .44rem; padding: 0 .3rem 0 .24rem; border-radius: .22rem;
   background: rgba(70, 75, 77, .75); color: #eceeee; font-size: calc(.22 * var(--t)); font-weight: 700; transition: background var(--t-fast); }
 .draft-skip:not(:disabled):hover { background: rgba(98, 104, 106, .85); }
-.draft-skip:disabled { cursor: default; color: rgba(236, 238, 238, .45); background: rgba(50, 54, 56, .55); }
+.draft-skip:disabled { cursor: var(--sp-cursor-default, default); color: rgba(236, 238, 238, .45); background: rgba(50, 54, 56, .55); }
 .draft-skip .icon { width: .28rem; height: .28rem; fill: currentColor; }
 .draft-skip[aria-busy="true"] { opacity: .6; }
 /* the header's row at every size (§35.51 review): the left part (离开, the mode capsule with 本局信息, 2/2) keeps its width,
@@ -325,7 +338,7 @@
 .minfo-dlg__enemies > *, .minfo-dlg__bonds > * { flex-shrink: 0; }
 /* the shared 本局遭遇敌方 block (ui/matchEnemies.js; its briefing layout is scoped under .brief) stacked into the
    dialog's column: portrait + 敌方领袖 | name, round, abilities, battlefield; the special enemies as rows under them */
-.minfo-dlg .brief-enemies { padding: max(.16rem, calc(6px * var(--sp-ui, 1))) max(.2rem, calc(8px * var(--sp-ui, 1))) max(.2rem, calc(8px * var(--sp-ui, 1))); background: rgba(12, 15, 14, .8); border: 1px solid var(--line); }
+.minfo-dlg .brief-enemies { padding: max(.16rem, calc(6px * var(--sp-ui, 1))) max(.2rem, calc(8px * var(--sp-ui, 1))) max(.2rem, calc(8px * var(--sp-ui, 1))); background: rgba(12, 15, 14, .80); background: color-mix(in srgb, var(--bg-0) 80%, transparent); border: 1px solid var(--line); }
 .minfo-dlg .brief-enemy { display: grid; grid-template-columns: max(1.4rem, 32px, calc(70px * var(--sp-ui, 1))) minmax(0, 1fr); align-items: start; gap: max(.16rem, calc(8px * var(--sp-ui, 1))); }
 .minfo-dlg .brief-boss { display: flex; flex-direction: column; align-items: center; gap: max(.04rem, calc(2px * var(--sp-ui, 1))); }
 .minfo-dlg .brief-boss__art {
@@ -373,12 +386,8 @@
 .minfo-dlg .brief-bond { width: max(1rem, 32px, calc(50px * var(--sp-ui, 1))); }
 .minfo-dlg .brief-bond .bond { --disc: max(.66rem, 32px); }
 .minfo-dlg .brief-bond .bond__name { font-size: max(.16rem, 10px); }
-.minfo-dlg .brief-bond__ban { font-size: max(.12rem, 9px); padding: 0 max(.05rem, calc(2px * var(--sp-ui, 1))); }
-.minfo-dlg .brief-bond__ban .icon { width: max(.12rem, 9px); height: max(.12rem, 9px); }
 .minfo-dlg .brief-legend { margin-top: 0; font-size: max(.14rem, 10px); }
 .minfo-dlg .brief-legend__off { width: max(.16rem, 9px); height: max(.16rem, 9px); }
-.minfo-dlg .brief-legend__ban { width: max(.2rem, 12px); height: max(.18rem, 11px); }
-.minfo-dlg .brief-legend__ban .icon { width: max(.12rem, 8px); height: max(.12rem, 8px); }
 .minfo-dlg .brief-banned__n { font-size: max(.22rem, 13px); }
 .minfo-dlg .brief-banned__grid { grid-template-columns: repeat(auto-fill, minmax(max(.6rem, 32px, calc(34px * var(--sp-ui, 1))), 1fr)); gap: max(.08rem, calc(3px * var(--sp-ui, 1))); }
 .minfo-dlg .brief-banned__grid .uthumb { --ut: max(.6rem, 32px, calc(34px * var(--sp-ui, 1))); }

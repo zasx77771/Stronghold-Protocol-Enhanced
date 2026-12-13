@@ -13,8 +13,12 @@ export const DEV_BUILD = /-dev$/.test(APP_VERSION);
  * The upstream release this build tracks, written the upstream way (`0.M.N`): an enhanced release `M.N.R` maps to it
  * (3.2.0 → 0.3.2). Plugin and pack manifests state their `app` range against the official game, so every compatibility
  * check compares against this number; using the enhanced release number would reject every pack made for 0.3.x.
+ *
+ * The v0.4.2 sync carries the 0.4.2 mainline while this working tree still calls itself 3.3.0 (the release PR bumps
+ * APP_VERSION to 4.2.0, which maps to the same 0.4.2), so the tracked mainline is stated here instead of derived from
+ * APP_VERSION, which would still say 0.3.3 and reject every plugin made for 0.4.x. The release PR puts the formula back.
  */
-export const UPSTREAM_APP_VERSION = `0.${APP_VERSION.split("-")[0].split(".").slice(0, 2).join(".")}`;
+export const UPSTREAM_APP_VERSION = '0.4.2';
 /**
  * The plugin API levels this build supports (DESIGN §32, shared/plugins/manifest.js): a manifest 2 states the level it
  * is written for (`api`); a level outside min…current keeps the plugin out. The level rises when the data shapes, the
@@ -32,6 +36,37 @@ export const MAX_SEATS = 4;
  * server/match/match/watch.js addSpectator).
  */
 export const MAX_SPECTATORS = 2;
+/**
+ * The most spectator seats one server may offer (SP_MAX_SPECTATORS / lobby option `maxSpectators`).
+ * MAX_SPECTATORS stays the default. 0 is not "spectating off".
+ */
+export const SPECTATOR_SEATS_CAP = 8;
+
+/**
+ * A seat count the server may advertise (an integer in 1…SPECTATOR_SEATS_CAP), or null.
+ * @param {unknown} n
+ * @returns {number | null}
+ */
+export function acceptedSpectatorSeats(n) {
+  const v = typeof n === 'number' ? n : NaN;
+  return Number.isSafeInteger(v) && v >= 1 && v <= SPECTATOR_SEATS_CAP ? v : null;
+}
+
+/**
+ * The spectator seats to show or enforce: a configured count, otherwise MAX_SPECTATORS.
+ * An old server that omits the field, and an unusable value (0, junk, above the cap), both land here.
+ * @param {unknown} n
+ * @returns {number}
+ */
+export function spectatorSeatLimit(n) {
+  return acceptedSpectatorSeats(n) ?? MAX_SPECTATORS;
+}
+/**
+ * The most candidate layouts one bot prep rehearses (server/match/bot.js arrangeSteps): up to 8 of its own plus the
+ * other lineups' (Final Assault damage lineups and spaced plans, co-op alternatives); a delegated rehearsal's answer
+ * names one of them (protocol 'b.rehearsalResult').
+ */
+export const REHEARSAL_MAX_CANDIDATES = 16;
 /**
  * 重刷本局 (PR #860, DESIGN §28.21 [ASSUMED]): each seat may open one setup-reroll vote per this many ms. Shared so the
  * client's refusal toast (ui/toasts.js) names the server's value (server/match/match/setupVote.js).
@@ -56,6 +91,7 @@ export const PHASE = Object.freeze({
   LOBBY: 'LOBBY',
   INFO_CHECK: 'INFO_CHECK',
   BAND_DRAFT: 'BAND_DRAFT',
+  CUSTOM_CHECK: 'CUSTOM_CHECK',
   BATTLE_CHECK: 'BATTLE_CHECK',
   ROUND_START: 'ROUND_START',
   SP_DRAFT: 'SP_DRAFT',
@@ -69,7 +105,7 @@ export const PHASE = Object.freeze({
 });
 
 export const PHASE_NAMES = {
-  LOBBY: N_('等待中'), INFO_CHECK: N_('确认本局信息'), BAND_DRAFT: N_('选择策略'), BATTLE_CHECK: N_('协议启动'),
+  LOBBY: N_('等待中'), INFO_CHECK: N_('确认本局信息'), BAND_DRAFT: N_('选择策略'), CUSTOM_CHECK: N_('选择自编'), BATTLE_CHECK: N_('协议启动'),
   ROUND_START: N_('回合开始'), SP_DRAFT: N_('机变阶段'), PREP: N_('休整期'), COMBAT: N_('作战中'), UNITE: N_('联防阶段'),
   SETTLE: N_('结算'), FINAL_ASSAULT: N_('最终攻势'), HIDDEN_CORE: N_('隐秘核心'), RESULT: N_('模拟结束'),
 };
@@ -115,6 +151,30 @@ export const SKILL_SUMMON_START_DEPLOY = true;
  * per N layers (远见, 奇迹, 维多利亚 …) stop with the count. 0 / Infinity = no cap.
  */
 export const BOND_LAYER_CAP = 999;
+
+/** Preview pen upper zone anchor row ((18,7); the lower anchor is (15,7)) and the client's row offsets. */
+const PEN_UPPER_ROW = 18;
+const PREVIEW_ROW_OFFSET = 6;
+const PREVIEW_ROW_OFFSET_LEADER = 13;
+
+/**
+ * 'upper' | 'lower' preview zone of a route start (client `AutoChessEnemyPreviewManager`, research 08 §4.2) — the
+ * enemy previews (server/match/waves.js) and 鸭爵's lower-lane rule (content/bands/meta.js, GitHub #839): target row =
+ * start row + 6 (leader rounds: + 13); the zone is the Manhattan-nearest anchor among those with anchor row ≤ target
+ * row — (18,7) upper, (15,7) lower — so only a target row ≥ 18 reaches the upper zone: normal fields row 12 (upper
+ * gate (12,10); rows 9–11 lower), boss fields row 5 (rows 2–4 lower: the leaders at (3,x)/(4,x) and the (2,10) gate).
+ * A target below row 15 has no zone (the client picks a random pen tile) and is reported 'lower'.
+ * @param {number[]|null} start [row, col]
+ * @param {boolean} [leader] leader / hidden round (default: a boss-field row, ≤ 8)
+ */
+export function gateOf(start, leader) {
+  const r = Array.isArray(start) ? start[0] : null;
+  if (!Number.isFinite(r)) return 'lower';
+  const lead = typeof leader === 'boolean' ? leader : r <= 8;
+  const target = r + (lead ? PREVIEW_ROW_OFFSET_LEADER : PREVIEW_ROW_OFFSET);
+  // both anchors share col 7, so with target ≥ 18 the upper one is always the nearer; below it only (15,7) qualifies
+  return target >= PEN_UPPER_ROW ? 'upper' : 'lower';
+}
 
 /**
  * The layers a gain of `n` actually adds to a bond holding `before` under BOND_LAYER_CAP: min(n, cap − before), never
@@ -237,7 +297,7 @@ export const ERR_TEXT = {
   TEST_DISABLED: N_('测试模式未开启'),
   TEST_FORBIDDEN: N_('这不是测试房间'),
   VERSION_UNKNOWN: N_('本服务器没有启用该版本'),
-  VERSION_UNSUPPORTED: N_('该版本不能用于当前房间（例如房间开着改变玩法的插件）'),
+  VERSION_UNSUPPORTED: N_('该版本不能用于当前房间，请检查模拟方式与插件支持的版本'),
   VERSION_VOTE: N_('切换版本投票进行中，请等投票结束'),
 };
 

@@ -17,6 +17,8 @@ const versionReady = (c, version) => c.page.waitForFunction((version) => {
 
 async function choose(c, version) {
   await c.page.waitForSelector('.lobby-screen', { visible: true });
+  // the chip comes with welcome's version list, which can follow the lobby by a moment (the third case of this file)
+  await c.page.waitForSelector('[data-testid="version-switch"]', { visible: true });
   if (await c.page.$eval('[data-testid="version-switch"]', e => e.dataset.version) === version) return;
   await c.click('[data-testid="version-switch"]');
   await c.click(`.verpick__pick[data-version="${version}"]`);
@@ -75,9 +77,10 @@ async function plate(c, offer) {
   // Compare the drawn canvas pixels, not just info.icon (which was already correct before the fix).
   const observed = await c.page.evaluate(async (offer) => {
     const { assets } = await import('/js/assets.js');
-    const { itemTexture } = await import('/js/render/textures.js');
+    const { itemIconTexture } = await import('/js/render/textures.js');
     const v = [...globalThis.__SP_VIEW__.raw.debug.views.values()].find(v => v.info.kind === 'item' && v.info.defId === offer.id);
-    const expected = itemTexture(`verification:${offer.url}`, await assets.image(offer.url), v.info.color);
+    // the bench draws the frameless shop icon (GitHub #993)
+    const expected = itemIconTexture(`verification:${offer.url}`, await assets.image(offer.url), v.info.color);
     return { url: v.info.icon, actual: v.plate.texture.baseTexture.resource.source.toDataURL(),
       expected: expected.baseTexture.resource.source.toDataURL() };
   }, offer);

@@ -57,7 +57,7 @@ export const MATERIALS = [
   // textured props
   'crateSide', 'crateTop', 'blowerTop', 'sealed', 'turretTop', 'platformTop',
   // the enemy preview pen: glossy glass panes in a hazard frame (render/pen.js, research 09 §2.1 screenshot)
-  'penGlass',
+  'penGlass', 'duelGrass',
 ];
 
 /** Art layers of materials the crop table (tiles.json) may not describe yet: the board atlas' glass hatch + a glaze. */
@@ -367,6 +367,16 @@ const MAT_DRAW = {
     ctx.fillStyle = 'rgba(255,255,255,0.12)';
     for (let k = 0; k < 6; k++) ctx.fillRect(x + 16, y + 22 + k * 16.5, s - 32, 1.5);
     ctx.strokeStyle = 'rgba(150,170,160,0.35)'; ctx.lineWidth = 2; ctx.strokeRect(x + 10, y + 10, s - 20, s - 20);
+  },
+  duelGrass(ctx, x, y, s, r) {
+    // Reduced board fallback keeps the native concealment module's red rim.
+    bevelTile(ctx, x, y, s, { light: '#668b8f', dark: '#3f626b', seamColor: '#213f47' });
+    const mist = ctx.createRadialGradient(x + s / 2, y + s / 2, 0, x + s / 2, y + s / 2, s / 2);
+    mist.addColorStop(0, 'rgba(208,242,241,0.55)'); mist.addColorStop(1, 'rgba(208,242,241,0)');
+    ctx.fillStyle = mist; ctx.fillRect(x + 4, y + 4, s - 8, s - 8);
+    ctx.strokeStyle = '#ff454e'; ctx.lineWidth = 2;
+    ctx.strokeRect(x + 9, y + 9, s - 18, s - 18);
+    speckle(ctx, x + 10, y + 10, s - 20, s - 20, r, 70, ['rgba(225,249,247,0.2)', 'rgba(20,47,53,0.12)']);
   },
   deepsea(ctx, x, y, s, r) {
     const g = ctx.createLinearGradient(x, y, x + s, y + s);
@@ -1256,7 +1266,8 @@ export function shadowTexture() {
   return _shadow;
 }
 
-/** Item pedestal composite (icon in a rounded frame coloured by tier), keyed by resolved icon URL, never item id. */
+/** Item pedestal composite (icon in a rounded frame coloured by tier), keyed by resolved icon URL, never item id: the
+ *  equipped-item pips, and a bench item until its icon has loaded (itemIconTexture). */
 const _items = new Map();
 export function itemTexture(url, img, color) {
   const k = `${url}|${img ? 1 : 0}|${color}`;
@@ -1278,6 +1289,35 @@ export function itemTexture(url, img, color) {
   }
   tex = P.Texture.from(canvas);
   _items.set(k, tex);
+  return tex;
+}
+
+/**
+ * A bench item's picture (GitHub #993): the shop icon itself, without the plate's frame and black backing. The official
+ * bench draws the item's battle model there, and that model is the same picture (trap_1047_acarm047 and its shop icon).
+ * The icon is fitted into the middle `art` px of a `box` px square, which is its own size, since the shop icons are at
+ * most 160 px. The margin holds a soft glow in the tier / 精锐 colour that the plate's frame used to show [ASSUMED:
+ * the official bench model has no tier mark, so the glow keeps what the frame told]. Without the image (still loading,
+ * or no art) it is the framed '?' plate of itemTexture. Keyed by resolved icon URL and colour, never item id.
+ */
+export const ITEM_ICON = Object.freeze({ box: 176, art: 160, glow: 8 });
+const _itemIcons = new Map();
+export function itemIconTexture(url, img, color) {
+  if (!img || !img.width || !img.height) return itemTexture(url, null, color);
+  const k = `${url}|${color}`;
+  let tex = _itemIcons.get(k);
+  if (tex) return tex;
+  const { box: S, art: A, glow } = ITEM_ICON;
+  const canvas = makeCanvas(S, S);
+  const c = canvas.getContext('2d');
+  c.shadowColor = '#' + (color >>> 0).toString(16).padStart(6, '0');
+  c.shadowBlur = glow;
+  const sc = Math.min(A / img.width, A / img.height);
+  const w = img.width * sc, h = img.height * sc;
+  // twice: one pass of the blur is too faint for a 精锐 item's gold at bench size (opaque pixels stay as they are)
+  try { for (let i = 0; i < 2; i++) c.drawImage(img, (S - w) / 2, (S - h) / 2, w, h); } catch { /* ignore */ }
+  tex = PIXI().Texture.from(canvas);
+  _itemIcons.set(k, tex);
   return tex;
 }
 
