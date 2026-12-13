@@ -31,13 +31,13 @@ git diff --numstat upstream/master...ds-enhanced-mode | sort -rn      # 谁改�
 | 测试 | `test/native/**`、`test/ui/lineups.test.js`、`test/ui/title-layout.test.js`、`test/server-update.test.js`、`test/affected.test.js`、`test/shots.test.js` 等 | 原生契约、配队、增量包、工具自身 |
 | 文档 | `docs/NATIVE-RECONSTRUCTION.md`、`docs/WINDOWS.md`（新增段落）等 | 原生客户端与打包说明 |
 
-## 2. 被修改的上游文件（39 个，冲突只可能出现在这里）
+## 2. 被修改的上游文件（40 个，冲突只可能出现在这里）
 
 标记说明：**改动量**为 `+行/−行`；**上游频次**是该文件在 `upstream/master` 自 2026-05-01 起被改动的提交数（越大越容易撞车）。
 两列数字在 2026-12-13 同步上游 v0.4.2 主线后重新统计（上游基线 `upstream/master @ 8c3c6696`，含 `v0.4.0` / `v0.4.1` /
 `v0.4.2` 及之后 1 条主题指南提交）：改动量取 `git diff upstream/master...ds-enhanced-mode`，上游频次取
-`git rev-list --count --since=2026-05-01 upstream/master -- <文件>`。同期合计 136 个文件、+22,679 / −121 行，
-其中新增（A）97 个、被修改（M）39 个。
+`git rev-list --count --since=2026-05-01 upstream/master -- <文件>`。同期合计 137 个文件、+22,787 / −123 行
+（含 shard 1 修复与文档回填），其中新增（A）97 个、被修改（M）40 个。
 
 ### 入口页与连接
 
@@ -79,6 +79,7 @@ git diff --numstat upstream/master...ds-enhanced-mode | sort -rn      # 谁改�
 | `package.json` | 15 / 2 | 增强版脚本（原生构建、打包、走查、挑测试） | 42 | 上游常加脚本，合并时保留两侧 |
 | `package-lock.json` | 2 / 2 | 版本号同步（只动根两处） | 33 | 上游依赖没变时不用重建锁文件；有增减再 `npm install --package-lock-only` |
 | `tools/package-update.mjs` | 13 / 2 | 增量升级包（`--update --from`） | 3 | 上游改打包工具时对照 |
+| `tools/local-extract/extract.py` | 15 / 2 | 皮肤插件的 `app` 区间取上游应用版本：读 `shared/constants.js` 的 `UPSTREAM_APP_VERSION`（字面量），否则按 `M.N.R → 0.M.N` 映射 `package.json` 版本 | 60 | 上游改提取工具时对照；改动须保持 Python 3.8 语法（CI `compileall`） |
 | `scripts/make-windows-bundle.mjs` | 8 / 8 | 便携客户端打包、WebView2 目录 | 3 | 与 `docs/WINDOWS.md` 一起看 |
 | `test/version.test.js` | 28 / 0 | 版本映射断言 | 6 | 跟 `release-policy.json` 对齐 |
 | `test/client-static.test.js` | 21 / 6 | 入口页静态断言 | 15 | 上游改 title 时同步改 |
@@ -145,7 +146,7 @@ node tools/i18n.mjs check --all --strict
 冲突处理原则：
 
 - 上游已有相同或相似实现时**保留上游实现**，只保留必要且经过测试的最小增强差异。
-- 新增的 97 个文件永远不冲突；冲突只可能出现在上面 39 个文件里，按表逐项对照即可。
+- 新增的 97 个文件永远不冲突；冲突只可能出现在上面 40 个文件里，按表逐项对照即可。
 - 文档类冲突（`docs/*`、`CHANGELOG.md`）保留两侧内容，不删任何一方。
 - 合并后如果某条增强的前提被上游改掉了（比如上游自己做了同功能），在本文档对应行标注「已被上游取代」并说明删除理由，不要留死代码。
 
@@ -214,6 +215,14 @@ node tools/i18n.mjs check --all --strict
 15 个核心测试文件 1074 通过 / 1 跳过（无 symlink 权限）/ 1 失败（`test/plugins/versions.test.js:243` 的 regulation
 sandbox 用例报 `ERR_ACCESS_DENIED scripts --allow-fs-read`，隔离复测同因，交 CI 四矩阵复核）。
 完整 `npm run ci` 未跑；桌面 + TCP + Android 真机走查、重打客户端与 APK 都还没做，留到发版环节。
+
+**CI 修复（shard 1，2026-12-13）**：`test/local-extract/skins.test.js:750`（真实皮肤插件、中文目录、非 UTF-8 locale、无 Pillow）
+在 CI 报 `PLUGIN_APP_MISMATCH`：`tools/local-extract/extract.py` 的 `app_version()` 原先直接返回 `package.json` 的增强版版本号
+（`3.3.0`），皮肤插件因此写成 `>=3.3.0 <3.4.0`，与插件校验链比较的 `UPSTREAM_APP_VERSION`（`0.4.2`）不符。改为优先读
+`shared/constants.js` 里写成字面量的 `UPSTREAM_APP_VERSION`（当前 `0.4.2`；公式恢复后回退到 `package.json` 的 `M.N.R → 0.M.N`
+映射，`4.2.0 → 0.4.2`；上游本体 `0.x.y` 原样返回）。生成区间变为 `>=0.4.0 <0.5.0`；`skins.py` 的 `app_range()` 与其
+上游测试断言未动。改动只用 Python 3.8 可解析的语法（`ast.parse(..., feature_version=(3, 8))` 通过，CI 的
+`python -m compileall -q -f tools/local-extract` 同口径），需复跑 `test/local-extract/skins.test.js` 与 local-extract shard。
 
 ### 0.3.3 → 增强版下一版（2026-10-24）
 

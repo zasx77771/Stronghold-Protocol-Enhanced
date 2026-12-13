@@ -1424,11 +1424,24 @@ def skin_jobs(only, table_path, plugin_root):
 
 
 def app_version():
-    """package.json's version ('' when unreadable)."""
+    """The upstream app version this checkout tracks: shared/constants.js's UPSTREAM_APP_VERSION when it is written out
+    ('0.4.2'), else package.json's version mapped the way that constant derives it (an enhanced `M.N.R` release tracks
+    upstream `0.M.N`; an upstream `0.M.N` stays as it is); '' when neither is readable. A skins plugin's `app` range is
+    made from this number, so a local extraction passes the plugin check of the server tracking the same mainline (0.4
+    also runs the 0.3 plugin line)."""
     try:
-        return str(json.loads((ROOT / 'package.json').read_text(encoding='utf-8')).get('version') or '')
+        constants = (ROOT / 'shared' / 'constants.js').read_text(encoding='utf-8')
+    except OSError:
+        constants = ''
+    stated = re.search(r"export const UPSTREAM_APP_VERSION\s*=\s*['\"]([0-9][0-9.]*)['\"]", constants)
+    if stated:
+        return stated.group(1)
+    try:
+        version = str(json.loads((ROOT / 'package.json').read_text(encoding='utf-8')).get('version') or '')
     except (OSError, ValueError):
         return ''
+    mapped = re.match(r'^(\d+)\.(\d+)\.', version)
+    return f'0.{mapped.group(1)}.{mapped.group(2)}' if mapped and mapped.group(1) != '0' else version
 
 
 def main():
