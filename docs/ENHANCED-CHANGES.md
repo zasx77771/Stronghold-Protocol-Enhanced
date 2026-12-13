@@ -23,29 +23,34 @@ git diff --numstat upstream/master...ds-enhanced-mode | sort -rn      # 谁改�
 | 领域 | 代表路径 | 说明 |
 | --- | --- | --- |
 | Windows 原生容器 | `src-tauri/`（`src/`、`tauri.conf.json`、`capabilities/`、`icons/`、`release-frontend/`） | Tauri 外壳、内嵌静态服务、TCP 适配、素材内嵌校验 |
-| Android 原生容器 | `android/app/src/main/java/org/strongholdprotocol/nativeclient/**`、`android/gradle*` | 原生客户端、素材包导入（`AssetStore`/`AssetPackage`/`AssetJson`）、WebView 桥 |
+| Android 原生容器 | `android/app/src/main/java/org/strongholdprotocol/nativeclient/**`、`android/gradle*` | 原生客户端、素材包导入（`AssetStore`/`AssetPackage`/`AssetJson`）、WebView 桥、剪贴板读取桥（`MainActivity.ClipboardBridge` → `StrongholdAndroidClipboard`） |
 | 原生桥协议 | `native/bridge/*`、`native/web/*` | 页面与宿主之间的契约、隐私契约 |
 | 增强工具 | `tools/affected.mjs`、`tools/release-policy.mjs`、`tools/server-update.mjs`、`tools/check-native-compat.mjs`、`tools/check-embedded-assets.mjs` | 按改动挑测试、一处写版本号、服务端增量升级、原生契约检查 |
 | 打包脚本 | `scripts/make-windows-bundle.mjs`、`make-windows-client.mjs`、`make-server-lite.mjs`、`win-copy.mjs`、`rust-check.mjs`、`shots.mjs`、`package*.mjs` 相关新增 | 客户端/服务端产物、增量包、截图回归 |
-| 前端增强模块 | `public/js/lineups*.js`（本机配队）、`public/js/ui/*` 增强模块 | 配队保存/读取、入口页组件 |
-| 测试 | `test/native/**`、`test/ui/lineups.test.js`、`test/ui/title-layout.test.js`、`test/server-update.test.js`、`test/affected.test.js`、`test/shots.test.js` 等 | 原生契约、配队、增量包、工具自身 |
+| 前端增强模块 | `public/js/lineups*.js`（本机配队）、`public/js/connection.js`（连接方式/地址与邀请解析、`clipboardCode`）、`public/js/ui/clipboard.js`（`readText`：Windows 走 `sp_read_clipboard`、安卓走 `StrongholdAndroidClipboard`、浏览器走 Clipboard API）、`public/js/ui/*` 增强模块 | 配队保存/读取、入口页组件、连接设置、剪贴板填入地址与同盟密钥 |
+| 测试 | `test/native/**`、`test/ui/lineups.test.js`、`test/ui/title-layout.test.js`、`test/ui/clipboard-read.test.js`、`test/native/clipboard-bridge.test.js`、`test/server-update.test.js`、`test/affected.test.js`、`test/shots.test.js` 等 | 原生契约、配队、剪贴板读取、增量包、工具自身 |
 | 文档 | `docs/NATIVE-RECONSTRUCTION.md`、`docs/WINDOWS.md`（新增段落）等 | 原生客户端与打包说明 |
 
-## 2. 被修改的上游文件（40 个，冲突只可能出现在这里）
+## 2. 被修改的上游文件（43 个，冲突只可能出现在这里）
 
 标记说明：**改动量**为 `+行/−行`；**上游频次**是该文件在 `upstream/master` 自 2026-05-01 起被改动的提交数（越大越容易撞车）。
 两列数字在 2026-12-13 同步上游 v0.4.2 主线后重新统计（上游基线 `upstream/master @ 8c3c6696`，含 `v0.4.0` / `v0.4.1` /
 `v0.4.2` 及之后 1 条主题指南提交）：改动量取 `git diff upstream/master...ds-enhanced-mode`，上游频次取
-`git rev-list --count --since=2026-05-01 upstream/master -- <文件>`。同期合计 137 个文件、+22,787 / −123 行
-（含 shard 1 修复与文档回填），其中新增（A）97 个、被修改（M）40 个。
+`git rev-list --count --since=2026-05-01 upstream/master -- <文件>`。并入 PR #73（标题画面与大厅读取剪贴板填入
+地址 / 密钥）后再统计：合计 143 个文件、+23,160 / −130 行，其中新增（A）100 个、被修改（M）43 个——比 v0.4.2
+同步时多出 3 个被修改文件（`public/css/components.css`、`public/js/screens/lobby.js`、
+`public/css/screens/lobby.css`）与 3 个新增文件（`public/js/ui/clipboard.js`、`test/ui/clipboard-read.test.js`、
+`test/native/clipboard-bridge.test.js`）。
 
 ### 入口页与连接
 
 | 文件 | 改动量 | 增强目的 | 上游频次 | 同步注意 |
 | --- | --- | --- | --- | --- |
-| `public/js/screens/title.js` | 117 / 31 | 服务器地址并入登录区、代号框与地址框等高、原生外壳 WebSocket / TCP 切换（TCP 也收 `http://` 地址、`https://` 拒绝）、左右两栏布局 | 32 | **最大单点**：上游改标题页时逐段核对。素材入口 `AssetDownloadButton` / `AssetImportButton` **已被上游 `ResourceManagerButton` 取代**（0.4）；`title-main--reg` 改由 `.title-screen.is-reg-still .title-main` 承接，`<main class="title-main">` 保持字面结构（静态守卫要切片这一段） |
-| `public/css/screens/title.css` | 64 / 6 | 同上，窄屏滚动与分栏（两栏 + 登录列滚动条） | 25 | 与 title.js 一起看；尺寸下限按 `test/ui/ui-size.test.js` 乘 `--sp-ui`，`--tap-min` 的 44px 是该守卫的 `LISTED` 豁免 |
-| `public/js/ui/components.js` | 3 / 1 | 登录区组件复用 | 45 | 小改 |
+| `public/js/screens/title.js` | 133 / 31 | 服务器地址并入登录区、代号框与地址框等高、原生外壳 WebSocket / TCP 切换（TCP 也收 `http://` 地址、`https://` 拒绝）、左右两栏布局；地址框右侧「读取剪贴板」 | 32 | **最大单点**：上游改标题页时逐段核对。素材入口 `AssetDownloadButton` / `AssetImportButton` **已被上游 `ResourceManagerButton` 取代**（0.4）；`title-main--reg` 改由 `.title-screen.is-reg-still .title-main` 承接，`<main class="title-main">` 保持字面结构（静态守卫要切片这一段）。剪贴板按钮是 `TextField` 的 `trailing` 槽，上游改地址行时连槽位一起保留 |
+| `public/css/screens/title.css` | 66 / 6 | 同上，窄屏滚动与分栏（两栏 + 登录列滚动条）；地址框内「读取剪贴板」图标的注释锚点 | 25 | 与 title.js 一起看；尺寸下限按 `test/ui/ui-size.test.js` 乘 `--sp-ui`，`--tap-min` 的 44px 是该守卫的 `LISTED` 豁免 |
+| `public/js/ui/components.js` | 11 / 5 | 登录区组件复用；`TextField` 新增可选 `trailing` 槽（地址框内嵌按钮用）与 `paste` 图标 | 45 | 小改，槽位缺失时按原样渲染 |
+| `public/css/components.css` | 20 / 0 | `.field__trail`（框内浮层按钮）：绝对定位不占排版、聚焦时淡出并把宽度还给输入区 | 49 | 与 `components.js` 的 `trailing` 一起看 |
+| `public/js/screens/lobby.js` | 25 / 3 | 选择同盟方式弹层（盟约「密钥加入」/ 规程「同盟模拟」共用 `AllianceSelect`）里的「读取剪贴板」按钮，用 `clipboardCode()` 从剪贴板取 4 位密钥，只填不加入 | 54 | 上游改大厅（v0.4.2 起是 `hub-stage` 新结构）时对照；入口在弹层里，两处入口一起看 |
 | `public/js/ui/playerName.js` | 10 / 10 | 代号上限放宽到 16 字符（8 汉字，按显示宽度） | 2 | 与 `shared/constants.js`、`shared/nameWidth.js` 联动 |
 | `public/js/main.js` | 5 / 0 | 连接方式（WebSocket/TCP）初始化 | 62 | 上游常改，按块保留 |
 | `public/js/net.js` | 5 / 0 | 可编辑服务器地址、粘贴邀请 | 9 | 小改 |
@@ -57,6 +62,7 @@ git diff --numstat upstream/master...ds-enhanced-mode | sort -rn      # 谁改�
 | --- | --- | --- | --- | --- |
 | `public/js/screens/loadout.js` | 84 / 0 | 本机配队保存/读取/删除，两个入口：卡片视图「更多」弹层 `loadout-presets-more`、经典视图工具栏 `loadout-presets` | 53 | **次大热点**：上游改调配界面时逐段核对 |
 | `public/css/screens/loadout.css` | 25 / 0 | 配队区样式 | 43 | 与 loadout.js 一起看 |
+| `public/css/screens/lobby.css` | 4 / 0 | 大厅「读取剪贴板」按钮样式：放在选择同盟方式弹层的「最近的同盟」行（`.ally-recent .join-read`），不挤密钥栏；`height: max(.32rem, 32px)` 的 32px 是触摸下限，按 `ui-size` 守卫口径保持裸 px | 41 | 上游改 `AllianceSelect` / `.ally-key` / `.ally-recent` 布局时对照 |
 | `public/js/screens/briefing.js` | 8 / 1 | 进对局前预取干员立绘（`assetPreload`） | 22 | 小改；上游 0.4 新增的 `bondId` / 规程简报分支两侧都保留 |
 
 ### 服务端与共享层
@@ -98,7 +104,7 @@ git diff --numstat upstream/master...ds-enhanced-mode | sort -rn      # 谁改�
 | 文件 | 改动量 | 增强目的 | 同步注意 |
 | --- | --- | --- | --- |
 | `docs/WINDOWS.md` | 189 / 0 | 增强版打包与原生说明 | 纯文档，手动合并 |
-| `docs/PLAYING.md` | 10 / 0 | 入口页分栏、连接设置、邀请流程（§16） | 上游改得勤，冲突直接保留两侧 |
+| `docs/PLAYING.md` | 11 / 0 | 入口页分栏、连接设置、邀请流程（§16）、读取剪贴板（标题页地址框与选择同盟方式弹层） | 上游改得勤，冲突直接保留两侧 |
 | `docs/DEPLOY.md` | 5 / 2 | 服务端增量升级 | 同上 |
 | `CHANGELOG.md` | 121 / 0 | 增强版条目 | 冲突时保留双方条目 |
 | `README.md` | 1 / 1 | 版本徽章跟随增强版版本号（正文无增强差异） | 小改 |
@@ -109,12 +115,12 @@ git diff --numstat upstream/master...ds-enhanced-mode | sort -rn      # 谁改�
 
 | 文件 | 改动量 | 上游频次 |
 | --- | --- | --- |
-| `public/i18n/en.json` | 42 / 1 | 324 |
-| `public/i18n/ja.json` | 42 / 1 | 297 |
-| `public/i18n/ko.json` | 42 / 1 | 301 |
-| `public/i18n/zh-TW.json` | 42 / 1 | 296 |
+| `public/i18n/en.json` | 48 / 1 | 324 |
+| `public/i18n/ja.json` | 48 / 1 | 297 |
+| `public/i18n/ko.json` | 48 / 1 | 301 |
+| `public/i18n/zh-TW.json` | 48 / 1 | 296 |
 
-四个语言包各新增 42 条增强字符串（配队、入口页、连接设置）。**这是全仓最容易冲突的地方**：上游几乎每个版本都会动语言包。
+四个语言包各新增 48 条增强字符串（配队、入口页、连接设置、剪贴板读取）。**这是全仓最容易冲突的地方**：上游几乎每个版本都会动语言包。
 
 减负方案（**尚未实施，需单独分支**）：`public/js/ui/lang.js` 已支持 `uiOverlay`（主语言包之后再取一个覆盖文件），把增强字符串移进 `public/i18n/enhanced.<lang>.json`，并让 `tools/i18n.mjs` 的 `check --all --strict` 也认这个覆盖层，就能把这四个文件从差异集里永久摘掉。注意 i18n 的更新口径仍以上游为准。
 
@@ -131,7 +137,7 @@ git switch -c sync/upstream-<上游版本> origin/ds-enhanced-mode
 # 3. 合并上游
 git merge --no-ff upstream/master
 
-# 4. 只看被改过的 37 个文件有没有冲突
+# 4. 只看被改过的 43 个文件有没有冲突
 git diff --name-only --diff-filter=U
 
 # 5. 验证
@@ -146,7 +152,7 @@ node tools/i18n.mjs check --all --strict
 冲突处理原则：
 
 - 上游已有相同或相似实现时**保留上游实现**，只保留必要且经过测试的最小增强差异。
-- 新增的 97 个文件永远不冲突；冲突只可能出现在上面 40 个文件里，按表逐项对照即可。
+- 新增的 100 个文件永远不冲突；冲突只可能出现在上面 43 个文件里，按表逐项对照即可。
 - 文档类冲突（`docs/*`、`CHANGELOG.md`）保留两侧内容，不删任何一方。
 - 合并后如果某条增强的前提被上游改掉了（比如上游自己做了同功能），在本文档对应行标注「已被上游取代」并说明删除理由，不要留死代码。
 

@@ -13,7 +13,10 @@
 //     teammates), which the remake dropped) — or join one with a 同盟密钥 (recent codes remembered) as a player
 //     (加入同盟) or in one of its spectator seats (welcome.maxSpectators, else MAX_SPECTATORS; 观战: room.spectate, also while its match runs;
 //     community report #26, a remake feature — the official room has none). The key field is the project's TextField (IME-safe Enter, the normalised
-//     key written back, no length cap before normalizeCode: a long pasted invite link must reach it whole).
+//     key written back, no length cap before normalizeCode: a long pasted invite link must reach it whole); 读取剪贴板
+//     beside the recent keys fills it from the system clipboard (ui/clipboard.js readText + connection.js clipboardCode,
+//     the same entry as the title screen's address box) — it only fills, 加入同盟 / 观战 stay the player's click — and
+//     it lives in 选择同盟方式, so 密钥加入 and the 规程 lobby's 同盟模拟 both reach it.
 // The 成就统计 card is the lobby's statistics entry (the maintainer's decision of 2026-10-21: the top bar's 统计数据 chip
 // is gone): it opens the 成就统计 window (screens/stats.js AchievementDialog), whose 查看完整统计 opens 统计数据. The
 // 密钥加入 tile is a remake shortcut to 选择同盟方式 [ASSUMED: the event's hub has no such tile].
@@ -57,6 +60,8 @@ import { peekStatsRecords, trophyMedalOf, aggregateStats, recordsOfSeason } from
 import { levelProgress, levelOf } from './settle.js';
 import { OwnBackdrop, LobbyScene, LobbyMediaButton } from '../ui/lobbyMedia.js';
 import { toast, toastError } from '../ui/toasts.js';
+import { readText } from '../ui/clipboard.js';
+import { clipboardCode } from '../connection.js';
 import { GuideButton, openGuide } from '../ui/guide.js';
 import { RadarScene, CreateArt, JoinArt } from '../ui/allyArt.js';
 import { ProtocolScene } from '../ui/protocolScene.js';
@@ -913,7 +918,7 @@ export function RegulationProtocol({ roomMode, difficulty, onDifficulty, onClose
  * `placeholderShort`, by the field's width: English and Japanese at 特大 on every desktop, the default Chinese at 特大
  * in a 1024 px window — it ended in an ellipsis there).
  */
-export function AllianceSelect({ onClose, onCreate, difficulty = 'FUNNY', code, onCode, codeOk, online, busy, onJoin, onSpectate, recent, marks, focusKey,
+export function AllianceSelect({ onClose, onCreate, difficulty = 'FUNNY', code, onCode, codeOk, online, busy, onJoin, onSpectate, onReadClipboard = null, recent, marks, focusKey,
   testMode = false, asTest = false, onTest = () => {}, short = false, maxSpectators = null }) {
   // welcome.maxSpectators from the lobby (null: an old server, the default MAX_SPECTATORS)
   const spectatorCap = spectatorSeatLimit(maxSpectators);
@@ -956,6 +961,8 @@ export function AllianceSelect({ onClose, onCreate, difficulty = 'FUNNY', code, 
                 ${busy === 'spectate' ? html`<${Spinner} size="sm" />` : html`<${Icon} name="eye" />`}${t('观战')}</button>
             </div>
             <span class="ally-recent join-foot">
+              ${onReadClipboard ? html`<${Button} variant="ghost" size="sm" icon="paste" class="join-read" title=${t('读取剪贴板')}
+                aria-label=${t('读取剪贴板')} onClick=${() => onReadClipboard()}>${t('读取剪贴板')}<//>` : null}
               ${recent.length ? html`<span class="t-lo">${t('最近的同盟')}</span>
                 ${recent.map((c) => html`<button key=${c} type="button" class="code-chip num" title=${t('填入密钥（不会直接加入）')}
                   onClick=${() => onCode(c)}>${c}${Array.isArray(marks) && marks.includes(c) ? html` <${TestMark} />` : null}</button>`)}`
@@ -1038,6 +1045,21 @@ export function LobbyScreen() {
   const quick = ladder ? ladder.filter((m) => !DIFFICULTIES.includes(m.difficulty)) : null;
   const levelMode = levels?.length ? ladderPick(levels, ladderMode, shownSolo) : null;
   const quickMode = quick?.[0]?.id ?? null;
+
+  // 读取剪贴板里的同盟密钥（或整条邀请链接）：只填进输入框，「加入同盟」仍由玩家点——和标题页读地址同一口径。
+  // 剪贴板不可读（浏览器明文 http 没有 Clipboard API）或读不出合法密钥时各给一句提示。选择同盟方式弹层同时服务
+  // 盟约大厅的「密钥加入」与规程大厅的「同盟模拟」，所以这一段挂在弹层外面、由 onReadClipboard 传进去。
+  const fillKeyFromClipboard = async () => {
+    const clip = await readText();
+    if (!clip.ok) {
+      toast(clip.reason === 'empty' ? t('剪贴板里没有同盟密钥') : t('无法读取剪贴板，请手动粘贴'), 'warn');
+      return;
+    }
+    const pasted = clipboardCode(clip.text, ROOM_CODE_LEN);
+    if (!pasted) { toast(t('剪贴板里没有同盟密钥'), 'warn'); return; }
+    setCode(pasted);
+    toast(t('已从剪贴板填入同盟密钥'));
+  };
 
   const openMode = (m) => { if (m === 'solo') setSoloOpen(true); else setAllyOpen(true); };
   const openReg = (k) => { if (k === 'ally') setAllyOpen(true); else setRegOpen(k); };
@@ -1161,7 +1183,7 @@ export function LobbyScreen() {
 
     ${allyOpen ? html`<${AllianceSelect} onClose=${() => setAllyOpen(false)} onCreate=${() => create('coop')} difficulty=${shownCoop}
       code=${code} onCode=${(v) => setCode(normalizeCode(v))} codeOk=${codeOk} online=${online} busy=${busy}
-      onJoin=${join} onSpectate=${spectate} recent=${recent} marks=${marks} focusKey=${!coarse}
+      onJoin=${join} onSpectate=${spectate} onReadClipboard=${fillKeyFromClipboard} recent=${recent} marks=${marks} focusKey=${!coarse}
       testMode=${testMode} asTest=${asTest} onTest=${setAsTest} maxSpectators=${maxSpectators} short=${shortScreen} />` : null}
     ${soloOpen ? html`<${ProtocolSelect} roomMode="solo" difficulty=${shownSolo} onDifficulty=${pickDifficulty}
       onClose=${() => setSoloOpen(false)} onCreate=${() => create('solo')} busy=${busy} online=${online}

@@ -965,6 +965,10 @@ button.ally-card:disabled .ally-card__bar { filter: grayscale(.5) brightness(.8)
 .ally-key__spec:disabled { opacity: .45; cursor: var(--sp-cursor-default, default); }
 .ally-key__spec .icon { width: 1.1em; height: 1.1em; }
 .ally-recent { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .06rem .1rem; min-height: .3rem; margin: 0 .2rem .1rem; font-size: calc(.14 * var(--t)); text-align: center; }
+/* 读取剪贴板：和「最近的同盟」同一行的小按钮——.ally-key 已经挤了密钥框与观战，第四个控件会把输入区压没；放在这行里
+   自己换行，不碰别的东西（32 px 是触摸下限，界面大小缩小时不缩，所以这里保持裸 32px）。 */
+.ally-recent .join-read { height: max(.32rem, 32px); min-width: 0; padding: 0 .1rem; border-color: var(--line-2); font-size: calc(.13 * var(--t)); letter-spacing: .04em; }
+.ally-recent .join-read .btn__icon { width: .16rem; height: .16rem; }
 .code-chip {
   padding: .03rem .12rem .03rem .16rem;
   border: 1px solid var(--line-2);
