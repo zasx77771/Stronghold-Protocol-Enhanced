@@ -97,6 +97,13 @@ describe('animation-role resolver (research 07 §5.4)', () => {
     assert.deepEqual(xi.skills['1'], { begin: 'Skill_02_Begin', loop: 'Skill_02_Loop', end: 'Skill_02_End', index: 1, idle: null });
     // phase-style skill clips (no index in the name) stay a single primary skill
     assert.equal(resolveRoles(['Attack', 'Die', 'Idle', 'Skill_Begin', 'Skill_Loop', 'Skill_End'], { numberedSkills: true }).skills, undefined);
+    // one numbered clip is still a slot. 无畏掷弹兵 Bomb / 马特奥的近卫 CrossBomb name Skill_1;
+    // Skill_1_Down / Skill_1_Up are that same slot's facing variants.
+    const one = resolveRoles(['Attack', 'Die', 'Idle', 'Skill_1', 'Skill_1_Down', 'Skill_1_Up'], { skillIndices: [0], numberedSkills: true });
+    assert.deepEqual(Object.keys(one.skills), ['0']);
+    assert.equal(one.skills['0'].loop, 'Skill_1');
+    assert.equal(one.skill.loop, 'Skill_1');
+    assert.equal(resolveRoles(['Attack', 'Die', 'Idle', 'Skill_1'], { skillIndices: [0] }).skills, undefined, 'operators keep index 0 on `skill` only');
   });
 
   // PR #275: the stun family is spelled Stun / Stun_End, Stun_1 / Stun_2 (巨大的丑东西: first form, second form) and
@@ -153,9 +160,22 @@ describe('animation-role resolver (research 07 §5.4)', () => {
       const { bad, seen } = walk(/^Skill_?0*[1-9](?:$|_)/i, (a, id) => !id.startsWith('enemies.') || !!a.skills);
       assert.ok(seen >= 10, `models with numbered skill clips (${seen})`);
       assert.deepEqual(bad, []);
+      // 盐风主教昆图斯: each slot (data/enemies.json skills[]) plays its official ability's clip (PREFAB_SPINE_ROLES, from
+      // the prefab enm_pfb_18.ab — not "Skill_n = slot n−1"): Tidewater* Skill_02, Rockfall* Skill_01, SummonTentac* Skill_03, Doom Skill_04
       const q = manifest.enemies.enemy_1521_dslily.spine.anims;
-      assert.deepEqual(Object.values(q.skills).map((c) => c.loop), ['Skill_01', 'Skill_02', 'Skill_03', 'Skill_04']);
-      assert.equal(q.skill.loop, 'Skill_01', 'the primary clip is unchanged');
+      assert.deepEqual(Object.values(q.skills).map((c) => c.loop), ['Skill_02', 'Skill_01', 'Skill_03', 'Skill_02', 'Skill_01', 'Skill_03', 'Skill_02', 'Skill_01', 'Skill_03', 'Skill_04']);
+      assert.equal(q.skill.loop, 'Skill_02', 'the primary clip: slot 0 (大潮)');
+      // 假想敌：胄 (both records share the model): 死亡集群 (slot 1, prefabKey "2") plays Skill_3, not Skill_2
+      for (const id of ['enemy_9013_acstmk', 'enemy_9013_acstmk_2']) assert.deepEqual(Object.values(manifest.enemies[id].spine.anims.skills).map((c) => c.loop), ['Skill_1', 'Skill_3', 'Revive'], id);
+      assert.deepEqual(Object.values(manifest.enemies.enemy_9032_aclionk.spine.anims.skills).map((c) => c.loop), ['Skill_1', 'Skill_2', 'Skill_2', 'Skill_1', 'Skill_3']);
+      // 规程 Ark-Models: 无畏掷弹兵 / 马特奥的近卫 each have one data skill whose animKey is Skill_1
+      for (const id of ['enemy_1405_boomer_2', 'enemy_1409_bdguad_2']) {
+        const sk = manifest.enemies[id].spine.anims.skills;
+        assert.deepEqual(Object.keys(sk), ['0'], id);
+        assert.equal(sk['0'].loop, 'Skill_1', id);
+      }
+      // one of the 77 ships a web spine (矩兽)
+      assert.match(manifest.enemies.enemy_2124_dyjsfg.spine.skel, /enemy_2124_dyjsfg\.skel$/);
       // operators keep their pool's indices (宴's fix, PREFAB_SPINE_ROLES / DESIGN §25.22.9, stays as it was)
       const utage = manifest.chars.char_337_utage.spine.front.anims;
       assert.deepEqual(Object.keys(utage.skills).sort(), ['0', '1']);
@@ -893,4 +913,27 @@ describe('generated manifest data/assets.json', () => {
     for (const u of units) for (const v of Object.values(u)) assert.ok(typeof v === 'string' || (v && typeof v === 'object'));
     assert.ok(manifest.fonts.css && existsSync(join(PUBLIC, manifest.fonts.css)));
   });
+});
+
+// #923: bond sprites must be discoverable on a fresh source deployment, not only on the author's disk.
+test('bond UI sprites are registered in research and resolve only when their files exist', () => {
+  const assets07 = readJson('docs/research/07-assets.json');
+  const { template } = buildPlan({ assets07, ops03: {}, enemies05: {}, maps05: {}, audio: indexAudio({}), modelsData: {} });
+  const groups = {
+    hudBondItem: ['bond_level_3'],
+    bondDetail: ['active_stack_deco', 'bond_active_bg', 'bond_inactive_bg', 'arrow'],
+    bondChar: ['avatar_border', ...Array.from({ length: 6 }, (_, i) => `img_chess_level_${i + 1}`)],
+    bondBoardIcon: ['1_0', '1_1', '2_1', '2_2', '3_1', '3_2', '3_3', '4_1', '4_2', '4_3', '4_4'],
+  };
+  const ui = {};
+  for (const [group, keys] of Object.entries(groups)) for (const key of keys) {
+    const id = `${group}/${key}`;
+    const source = assets07.autochessUi?.[group]?.[key] || assets07.arts?.[group]?.[key];
+    assert.ok(source?.startsWith('https://raw.githubusercontent.com/ArknightsAssets/ArknightsAssets2/cn/assets/dyn/'), id);
+    assert.deepEqual(template.ui[id]?.alts, [{ rel: `ui/${id}.png`, urls: [source], kind: 'png' }], id);
+    ui[id] = template.ui[id];
+  }
+  const missing = resolveTemplate({ ui }, { root: ASSETS, spine: new Map(), available: () => false });
+  assert.equal(missing.files.size, 0);
+  assert.equal(missing.droppedLeaves.length, Object.keys(ui).length, 'missing sprites are omitted rather than emitted as guessed URLs');
 });

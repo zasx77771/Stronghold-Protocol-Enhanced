@@ -38,6 +38,10 @@
 // texts (the set's own i18n/<lang>.json: a plugin's operators named in that language); `setContent(null)` gives the
 // server's files back (the entries the set replaced, kept meanwhile — nothing is downloaded again) and its overlays. The
 // subscribers of every file that changed hands are told. One content set at a time: the next one replaces it.
+//
+// Versions (DESIGN §35.22.4): files whose config carries `version` (another official version's, e.g. 上半 as a content set)
+// take only their content set's own game texts, never the language folder's data/i18n overlays, which are keyed by the
+// default data's record ids (versionFiles). `localeName` still maps Chinese names.
 
 import { useEffect, useReducer } from '../vendor/hooks.module.js';
 import { applyFileOverlay } from '../../shared/i18nData.js';
@@ -271,25 +275,49 @@ export function createDataStore(opts = {}) {
   }
 
   /**
+   * Whether the files in effect are another official version's (their config carries `version`, DESIGN §35.22.4). The
+   * language folder's overlays are keyed by the default data's record ids, which a version reuses for other records
+   * (上半's chess_item_2_03_e_b is not 下半's hammer), and the per-text hash cannot tell them apart: such files take
+   * only their content set's own texts (setContent `overlay`; a per-version overlay is M3), the same gate as the
+   * server's (server/ai/knowledge.js). The config arrives with the content set's other files, so the gate is known
+   * when they are localized.
+   */
+  const versionFiles = () => !!entries.get('config')?.value?.version;
+
+  /**
    * The localized copy of a ready file (null in Chinese or without an overlay for the file): the overlays of the chain
    * applied from the last to the first, each text checked against the Chinese file, so the best overlay wins per text.
+   * Another version's files take only their content set's own overlays (versionFiles).
    */
   function localizedEntry(name) {
     if (locale === 'zh' || !chain.length) return null;
     const e = entries.get(name);
     if (!e || e.status !== 'ready') return null;
-    const fileOverlays = chain.flatMap((c) => [overlays.get(c)?.pluginOverlay?.files?.[name], overlays.get(c)?.files?.[name]]).filter(Boolean);
+    const versioned = versionFiles();
+    const fileOverlays = chain.flatMap((c) => {
+      const o = overlays.get(c);
+      if (!o || (versioned && !(content && o.contentId === content.id))) return [];
+      return [o.pluginOverlay?.files?.[name], o.files?.[name]];
+    }).filter(Boolean);
     if (!fileOverlays.length) return null;
     let l = localized.get(name);
-    if (!l || l.lang !== locale || l.base !== e.value) {
+    if (!l || l.lang !== locale || l.base !== e.value || l.versioned !== versioned) {
       let value = e.value;
       for (const fo of fileOverlays.reverse()) {
         try { value = applyFileOverlay(e.value, fo, value).value; } catch (err) { console.warn(`[data] ${name}: overlay not applied`, err); }
       }
-      l = { lang: locale, base: e.value, value, index: null };
+      l = { lang: locale, base: e.value, versioned, value, index: null };
       localized.set(name, l);
     }
     return l;
+  }
+
+  /** The index of a loaded file as downloaded (its Chinese texts), built on first use; null when not loaded. */
+  function rawIndex(name) {
+    const e = entries.get(name);
+    if (!e || e.status !== 'ready') return null;
+    if (!e.index) e.index = buildIndex(name, e.value);
+    return e.index;
   }
 
   function index(name) {
@@ -317,7 +345,8 @@ export function createDataStore(opts = {}) {
       if (own) {
         let json = null;
         try { json = await own.overlay(lang); } catch (err) { console.warn(`[data] the content set's ${lang} texts are not applied`, err); }
-        if (json && typeof json === 'object' && json.files) { overlays.set(lang, json); return json; }
+        // tagged with the set's id: another version's files take only their own set's texts (versionFiles)
+        if (json && typeof json === 'object' && json.files) { const tagged = { ...json, contentId: own.id }; overlays.set(lang, tagged); return tagged; }
         overlayLoads.delete(key);
         return null;
       }
@@ -360,24 +389,40 @@ export function createDataStore(opts = {}) {
     const prev = content;
     const values = next ? (next.values instanceof Map ? next.values : new Map(Object.entries(next.values || {}))) : null;
     content = next && values ? { id: String(next.id), values, overlay: typeof next.overlay === 'function' ? next.overlay : null, langs: new Set(next.langs || []) } : null;
-    if ((prev?.id ?? null) === (content?.id ?? null) && prev?.values === content?.values) return;
-    const names = new Set([...(prev ? prev.values.keys() : []), ...(content ? content.values.keys() : [])]);
-    for (const name of names) {
-      if (content && content.values.has(name)) {
-        // keep the server's entry while the set shows its own (given back by setContent(null), never downloaded again)
-        const cur = entries.get(name);
-        if (!(prev && prev.values.has(name)) && cur) stash.set(name, cur);
-        const value = content.values.get(name);
-        entries.set(name, { status: 'ready', promise: Promise.resolve(value), value, index: null });
-      } else {
-        entries.delete(name);
-        const old = stash.get(name);
-        stash.delete(name);
-        if (old) entries.set(name, old);
+    const sameFiles = (prev?.id ?? null) === (content?.id ?? null) && prev?.values === content?.values;
+    const langsChanged = (() => {
+      const a = [...(prev?.langs || [])].sort().join('|');
+      const b = [...(content?.langs || [])].sort().join('|');
+      return a !== b || (!!prev?.overlay) !== (!!content?.overlay);
+    })();
+    // same data map: still refresh overlays when i18n langs appear (version cs ignores i18n, so a cached set can gain texts later)
+    if (sameFiles && !langsChanged) return;
+    if (!sameFiles) {
+      const names = new Set([...(prev ? prev.values.keys() : []), ...(content ? content.values.keys() : [])]);
+      for (const name of names) {
+        if (content && content.values.has(name)) {
+          // keep the server's entry while the set shows its own (given back by setContent(null), never downloaded again)
+          const cur = entries.get(name);
+          if (!(prev && prev.values.has(name)) && cur) stash.set(name, cur);
+          const value = content.values.get(name);
+          entries.set(name, { status: 'ready', promise: Promise.resolve(value), value, index: null });
+        } else {
+          entries.delete(name);
+          const old = stash.get(name);
+          stash.delete(name);
+          if (old) entries.set(name, old);
+        }
+        localized.delete(name);
       }
-      localized.delete(name);
+      for (const name of names) notify(name);
+    } else {
+      localized.clear();
+      for (const name of entries.keys()) notify(name);
     }
-    for (const name of names) notify(name);
+    // drop cached overlay loads for this content id so a newly listed language is fetched
+    if (content?.id) {
+      for (const key of [...overlayLoads.keys()]) if (String(key).startsWith(`${content.id}|`)) overlayLoads.delete(key);
+    }
     // the game texts: the new source's overlays for the language in effect
     const langs = new Set([...(prev ? prev.langs : []), ...(content ? content.langs : [])]);
     if (langs.size && lastLocale && locale !== 'zh') api.setLocale(lastLocale.lang, lastLocale.items).catch(() => {});
@@ -388,7 +433,8 @@ export function createDataStore(opts = {}) {
     load,
     /** A content set's files instead of the server's, or the server's again (null) — see the header. */
     setContent,
-    /** The id of the content set the files come from (its cs), or null. */
+    /** The id of the content set the files come from (its cs), or null. The open roster memos key on it
+     *  (loadout.js, ownership.js; PR #852): a room version switch (versions M1) must change it or join their deps. */
     contentId: () => content?.id ?? null,
     /** Load several files; resolves when all settled. */
     loadAll: (...names) => Promise.all(names.flat().map(load)),
@@ -396,7 +442,11 @@ export function createDataStore(opts = {}) {
     get: (name) => {
       const v = localizedEntry(name)?.value ?? entries.get(name)?.value ?? null;
       const view = views.get(name);
-      return view && v != null ? view(v) : v;
+      if (!view) return v;
+      if (v != null) return view(v);
+      // a view marked `withMissing` also stands in for a file the server does not have (the official themes this
+      // browser imported over a host without local art, §37.232) — once it is known missing, never while it loads
+      return view.withMissing === true && entries.get(name)?.status === 'missing' ? view(null) : null;
     },
     /** The file exactly as downloaded (Chinese texts), whatever the locale. */
     getRaw: (name) => entries.get(name)?.value ?? null,
@@ -413,13 +463,15 @@ export function createDataStore(opts = {}) {
      */
     lookupRaw(name, id) {
       if (id == null) return null;
-      const e = entries.get(name);
-      if (!e || e.status !== 'ready') return null;
-      if (!e.index) e.index = buildIndex(name, e.value);
-      return e.index.get(String(id)) ?? null;
+      return rawIndex(name)?.get(String(id)) ?? null;
     },
     /** All records of a loaded file as an array (empty when not loaded). */
     list: (name) => [...(index(name)?.values() ?? [])],
+    /**
+     * All records of a loaded file exactly as downloaded (their Chinese texts), whatever the locale; empty when not
+     * loaded — the 名片干员 picker's search matches the Chinese names in every language (ui/seatArt.js withCardZh).
+     */
+    listRaw: (name) => [...(rawIndex(name)?.values() ?? [])],
     /** Drop a cached file and refetch it now (subscribers are notified when it settles). */
     invalidate(name) {
       if (!entries.has(name)) return Promise.resolve(null);
@@ -453,6 +505,24 @@ export function createDataStore(opts = {}) {
     locale: () => locale,
     /** The languages whose overlays apply now, best first (empty in Chinese). */
     localeChain: () => [...chain],
+    /**
+     * Meta of the content set's own game-text overlay for the language in effect (version i18n), or null.
+     * Used for the Settings community-translation note (docs/I18N.md §5 / act3 Terra fills).
+     * @returns {{ communityTranslated: boolean, credit?: string } | null}
+     */
+    contentGameTextMeta() {
+      if (locale === 'zh' || !content) return null;
+      // the chain, not just the locale: ja / ko fall back to the English overlay, which carries the mark
+      for (const lang of chain) {
+        const o = overlays.get(lang);
+        if (!o?.meta || o.meta.communityTranslated !== true) continue;
+        return {
+          communityTranslated: true,
+          ...(typeof o.meta.credit === 'string' && o.meta.credit ? { credit: o.meta.credit } : {}),
+        };
+      }
+      return null;
+    },
     /**
      * Switch the game texts' language: 'zh' at once; another language once the overlays of `chain` (default: the
      * language alone) have downloaded — those that fail are left out. When every overlay of a non-empty chain fails the
@@ -602,6 +672,9 @@ export function useData(...names) {
     let alive = true;
     const unsub = data.subscribe((n) => { if (alive && names.includes(n)) force(); });
     for (const n of names) data.load(n);
+    // A warm-up can settle between render and this effect's subscription (e.g. a resumed match).
+    // Read the statuses again even when those loads already finished and will send no more notifications.
+    force();
     return () => { alive = false; unsub(); };
   }, [key]);
   return names.every((n) => {

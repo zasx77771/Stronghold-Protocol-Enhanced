@@ -35,16 +35,21 @@
 //                                               retained team grant gives every player's field the map character of the
 //                                               variant whose common_condition holds for that player's elites on the field
 //                                               (condition_golden_chess_le cnt → 预备干员-医疗, _ge cnt → Touch), spawned at
-//                                               combat start on its stage slot (tokens.spawnMapChar). [ASSUMED] that slot's
+//                                               combat start on its stage slot (tokens.spawnMapChar). A 规程 command replaces
+//                                               that player's own band buffs, but it does not cancel this grant: every player
+//                                               whose match bands include it still gets the character, including a teammate
+//                                               whose live command is another effect and a field kept after the holder leaves
+//                                               (prepMapChars already shows that medic). [ASSUMED] that slot's
 //                                               aggroSeq precedes ordinary initial operators; deploySeq stays the runtime spawn
 // Prep-only bands (economy / shop / grants / layers at prep end or round start) live in bands/meta.js.
 
 import {
   num, buffsOf, bandRecord, isOp, onField, isElite, tierOf, unitBonds, activeBondIds, playerOps, passiveBuff, fxOn,
-  matchBands, gainLayers, alliesAround, N4, baseChessId, isGroundOp, directMods,
+  matchBands, gainLayers, alliesAround, N4, baseChessId, isGroundOp, directMods, isVersionData, isFirstPeriod,
 } from '../support/index.js';
 import { weaknessRetype, addShieldLayer, PRIO_RESPAWN, reviveNow } from '../items/battle.js';
 import { spawnMapChar } from '../tokens.js';
+import { installCommandMarks } from './commands.js';
 
 export const AMEDIC_BAND = 'band_amedic';
 /**
@@ -60,6 +65,13 @@ const deployedOps = (battle, pid) => playerOps(battle, pid, { fieldOnly: true })
 // band buff behaviours: (battle, ps, params, bandId)
 
 const BY_KEY = {
+  attr_common_global_buff(battle, ps, p, bandId) {
+    if (!ps.input.commandEffectId && battle.data.raw.config?.version?.family !== 'regulation') return;
+    for (const u of playerOps(battle, ps.playerId)) {
+      if (p.filter_autochess_golden && !isElite(u)) continue;
+      passiveBuff(battle, u, `${keyOf(bandId)}:attributes`, { ...directMods({ atk: num(p.atk), hp: num(p.max_hp) }), aspd: num(p.attack_speed) });
+    }
+  },
   // 阿米娅 众志合一
   act1autochess_band2_buff(battle, ps, p, bandId) {
     const n = activeBondIds(battle, ps.playerId).length;
@@ -105,6 +117,11 @@ const BY_KEY = {
     const mul = Math.max(0, 1 + num(p.respawn_time, 0));
     if (mul === 1) return;
     const key = keyOf(bandId);
+    if (isFirstPeriod()) {
+      // The historical text has one reduction, without "每次部署后".
+      for (const u of playerOps(battle, ps.playerId)) passiveBuff(battle, u, key, { redeployMul: mul });
+      return;
+    }
     battle.on('deploy', (c) => {
       const u = c.unit;
       if (!isOp(u) || u.ownerId !== ps.playerId) return;
@@ -173,8 +190,15 @@ const BY_KEY = {
     battle.on('hit', (c) => {
       const s = c.source;
       if (!isOp(s) || s.ownerId !== ps.playerId || !c.target || c.target.side !== 'enemy') return;
+      if (isVersionData() && battle.data.raw.config?.version?.family !== 'regulation' && s.def?.position !== 'RANGED') return;
       weaknessRetype(c.dmg, s, c.target);
     }, { priority: 5 });
+  },
+
+  // Season one: the four strategies' extra clause applies only in 标准模拟.
+  act1autochess_band31_buff(battle, ps, p, bandId) {
+    if (battle.data.raw.config?.modes?.[battle.opts.modeId]?.difficulty !== 'FUNNY') return;
+    for (const u of playerOps(battle, ps.playerId)) passiveBuff(battle, u, `${keyOf(bandId)}:standard`, directMods({ atk: num(p.atk), def: num(p.def), hp: num(p.max_hp) }));
   },
 
   // 夕 墨色真颜
@@ -236,6 +260,9 @@ export function amedicCharsFor(elites, variants = amedicVariants()) {
 function installMapChars(battle) {
   const variants = amedicVariants();
   if (!variants.length) return;
+  // matchBands already carries the retained team grant. Do not also require this player's own
+  // commandEffectId to be the map effect: in 规程 every seat has a command, so that check spawned the
+  // medic only on the holder's half and dropped the one prep still drew for the teammate (issue, round 83).
   const holders = battle.players.filter((ps) => matchBands(battle, ps.playerId).includes(AMEDIC_BAND));
   if (!holders.length) return;
   battle.on('battleStart', () => {
@@ -259,14 +286,20 @@ function installMapChars(battle) {
 /** Band buff keys with a battle part (tests / tooling). */
 export const BATTLE_BUFF_KEYS = Object.freeze([...Object.keys(BY_KEY), 'auto_chess_change_map']);
 
+/** Map-wide support: Touch's characters or historical 森蚺's device aliases. */
+export function isMapCharBuff(b) {
+  return b.key === 'auto_chess_change_map' && Object.keys(b.p || {}).some((k) => (k.startsWith('char_') || k.startsWith('trap_')) && k.includes('#'));
+}
+
 /** Does this band have a battle part? */
 export function hasBattlePart(bandId) {
-  return buffsOf(bandRecord(bandId)).some((b) => (b.bbKey && BY_KEY[b.bbKey]) || b.key === 'auto_chess_change_map');
+  return buffsOf(bandRecord(bandId)).some((b) => (b.bbKey && BY_KEY[b.bbKey]) || isMapCharBuff(b));
 }
 
 export function install(battle) {
   for (const ps of battle.players) {
-    const band = ps.bandId ? bandRecord(ps.bandId) : null;
+    const band = ps.input.commandEffectId ? battle.data.raw.effects?.[ps.input.commandEffectId]
+      : ps.bandId ? bandRecord(ps.bandId) : null;
     if (!band) continue;
     for (const b of buffsOf(band)) {
       const f = b.bbKey ? BY_KEY[b.bbKey] : null;
@@ -275,4 +308,5 @@ export function install(battle) {
     }
   }
   installMapChars(battle);
+  installCommandMarks(battle);
 }

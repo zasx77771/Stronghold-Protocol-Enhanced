@@ -48,14 +48,14 @@
 //   (air too) is hit once per straight run for the larger of hp_ratio × its current HP (the unit's own HP, PRTS) and
 //   projectile_min_atk_scale × her ATK at the hit, arts (RES applies — PRTS "非伤害保底或无视法术抗性"; 普通伤害).
 //   The wave is a kit-managed probe, not a snapshot projectile, so it is shown with `fx('chen3Wave')` events every
-//   WAVE_FX_EVERY s (its position, the previous point and its direction — render/fx 'qi': a procedural blade trail with
-//   a crescent head, not the official particle prefab); before that the 龙剑气 had no visual at all (PR #382). Her
+//   WAVE_FX_EVERY s (its position, the previous point and its direction). The client snaps one copy of
+//   projectile_chr_chen3_s3's trail to those samples when the prefab is installed, and falls back to render/fx 'qi'
+//   (a procedural blade) when it is not; before the events the 龙剑气 had no visual at all (PR #382). Her
 //   begin clips (S1 0.2 s, S3 0.433 s) are not modelled [ASSUMED: the engine starts skills at once].
 
 import { num, talentBb, traitBb, skillRec, statBuff, toggleBuff, up } from '../shared/tier1.js';
 import { absoluteRangeKeys, canTargetEnemy } from '../../../targeting.js';
 import { bodyDist } from '../../../body.js';
-import { isHpLoss } from '../../../damage.js';
 import { weaknessRetype } from '../../items/battle.js';
 
 const S1 = 'skchr_chen3_1';
@@ -76,8 +76,8 @@ const WAVE_HIT_RADIUS = 1.3;
  * How often the wave's position is sent to the client as an `fx` (`chen3Wave`, carrying the previous point and its
  * direction). The wave is a kit-managed probe (it turns corners and lives as long as the skill), so it is not in the
  * snapshot's projectile list: without these events the client has nothing to draw and the 龙剑气 is invisible (the cast
- * emitted one `dash` puff and each hit a `slash` spark). The rate is the renderer's: each event draws a short blade
- * trail whose life outlasts the gap, so the events join into one continuous wave.
+ * emitted one `dash` puff and each hit a `slash` spark). The client keeps one official trail on the latest sample;
+ * the procedural 'qi' blade still joins the samples when that trail is not installed.
  */
 const WAVE_FX_EVERY = 0.12;
 /** S1's early end: a silence of hers that ends within this of the skill's planned end ended with it. */
@@ -85,6 +85,7 @@ const SILENCE_SLACK = 0.1;
 const AIR = Object.freeze({ canHitFly: true });
 const DASH_KEY = 'skill:chen3:dash';
 const AFTER_KEY = 'skill:chen3:respawn';
+const EVADE_KEY = 'talent:chen3:evade';
 
 const bbOf = (chess, id) => skillRec(chess, id)?.bb ?? {};
 /** Absolute tile keys of a skill range at the unit's tile and facing (a 技能范围 ignores 攻击距离). */
@@ -240,40 +241,41 @@ export default {
         } },
         { install(battle, unit) { // 寒暑觉知: every stack_time s without damage: a random self-heal and one held dodge
           const st = Math.max(1, Math.floor(num(t1.stack_time, 7))), lo = num(t1.heal_atk_scale_min), hi = num(t1.heal_atk_scale_max, lo + 1);
-          const fresh = () => ({ count: 0, acc: 0, evade: false });
+          const grantDodge = () => battle.addBuff(unit, { key: EVADE_KEY, source: unit, refresh: 'keep', injuryPriority: -1000,
+            injury(c) {
+              if ((c.type === 'phys' || c.type === 'arts') && c.dodge()) battle.removeBuff(unit, c.buff);
+            },
+          });
+          const fresh = () => ({ count: 0, acc: 0, get evade() { return !!unit.findBuff(EVADE_KEY); } });
           unit.mem.chen3T2 = fresh();
           // a 【移动】 (S2) keeps it — the dodge by PRTS, the counter as the engine's 【移动】 keeps the rest
-          battle.on('deploy', (c) => { if (c.unit === unit && !c.move) unit.mem.chen3T2 = fresh(); }, { owner: unit });
+          battle.on('deploy', (c) => {
+            if (c.unit !== unit) return;
+            const held = !!unit.findBuff(EVADE_KEY);
+            battle.removeBuff(unit, EVADE_KEY);
+            if (c.move) { if (held) grantDodge(); }
+            else unit.mem.chen3T2 = fresh();
+          }, { owner: unit });
           battle.on('tick', ({ dt }) => {
             const m = unit.mem.chen3T2;
             if (!up(unit) || !m) return;
             m.acc += dt;
-            while (m.acc >= 1 - 1e-9) { // loop-cap: one-second step
+            while (m.acc >= 1 - 1e-9) { // loop-cap: fixed simulation dt adds to acc; each iteration subtracts one second
               m.acc -= 1;
               if (++m.count < st) continue;
               m.count = 0;
-              m.evade = true;
+              grantDodge();
               const pct = lo + battle.rng.int(Math.max(1, Math.floor(hi - lo)));
               battle.heal(unit, unit, unit.s.atk * pct / 100, { self: true });
               battle.fx('shield', { x: unit.x, y: unit.y, id: unit.id, skill: 'chen3:evade' });
             }
           }, { owner: unit });
-          battle.on('damaged', (c) => {
+          battle.on('damageApplied', (c) => {
             const m = unit.mem.chen3T2;
-            if (c.target !== unit || !m || !c.dmg || isHpLoss(c.dmg) || c.type === 'element') return;
+            if (c.target !== unit || !m || !(c.amount > 0)) return;
             m.count = 0;
             m.acc = 0;
           }, { owner: unit });
-          // the held dodge: after her other dodges (priority −1000), on a dodgeable physical / arts damage instance
-          battle.on('hit', (c) => {
-            const m = unit.mem.chen3T2, d = c.dmg;
-            if (c.target !== unit || !m || !m.evade || !d || d.cancel || !d.canDodge || (d.type !== 'phys' && d.type !== 'arts')) return;
-            const p = d.type === 'phys' ? unit.s.dodgePhys : unit.s.dodgeArts;
-            if (!(p > 0 && battle.rng() < p)) m.evade = false;   // one of her other dodges first: then it is kept
-            d.cancel = true;
-            battle.fx('dodge', { x: unit.x, y: unit.y, id: unit.id });
-            battle.emit('dodge', { source: c.credit ?? c.source, target: unit, dmg: d });
-          }, { owner: unit, priority: -1000 });
         } },
       ],
       install(battle, unit) {

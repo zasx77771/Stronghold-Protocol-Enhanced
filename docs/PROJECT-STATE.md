@@ -8,30 +8,84 @@
 
 | 项目 | 当前值 |
 | --- | --- |
-| 上游基线 | `0.3.2`（`upstream/master` @ `c9d804f4`；上游尚未给 0.3.2 打标签） |
-| 增强版版本 | `3.2.2`（映射规则：上游 `0.M.N` → 增强版 `M.N.<增强修订>`） |
+| 上游基线 | `0.3.3`（`upstream/master` @ `f07b8965`，本版由同步合并提交引入） |
+| 增强版版本 | `3.3.0`（已发布；按映射上游 `0.3.3` → `3.3.0`。映射规则：上游 `0.M.N` → 增强版 `M.N.<增强修订>`） |
 | 版本事实来源 | `package.json`、`release-policy.json`（`upstreamMainlineVersion` / `androidVersionCode`） |
 | 集成分支 | `ds-enhanced-mode` |
-| 已发布标签 | `enhanced-v3.2.2`（在 `enhanced-v3.2.1` 之后） |
-| GitHub Release | `Stronghold Protocol Enhanced 3.2.2`：只发服务端包与说明，客户端/APK 维持 3.2.1，安装包留在本地成果目录 |
+| 已发布标签 | `enhanced-v3.3.0`（在 `enhanced-v3.2.4`、`enhanced-v3.2.3`、`enhanced-v3.2.2` 之后） |
+| GitHub Release | `Stronghold Protocol Enhanced 3.3.0`：同步上游 0.3.3（房间与调配界面重写，回贴全部增强改动）（内容见 `CHANGELOG.md`） |
 
 版本校验：`node tools/release-policy.mjs` 必须输出
-`Release policy valid: upstream 0.3.2, local 3.2.2, Android versionCode 33.`（--mainline 只用于上游基线首次发布，3.2.2 的修订号不为 0，不加该开关）
+`Release policy valid: upstream 0.3.3, local 3.3.0, Android versionCode 36.`
 
-版本写入：`node tools/release-policy.mjs --sync 3.2.3 [--code 34]` 从一处写入 `package.json`、`package-lock.json`、
+版本写入：`node tools/release-policy.mjs --sync 3.3.0 [--code 37]` 从一处写入 `package.json`、`package-lock.json`、
 `shared/constants.js`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`、
 `android/app/build.gradle` 的 `versionName` 与 `release-policy.json` 的 `androidVersionCode`（不给 `--code` 时不动
 versionCode），写完后按上面同一套规则复校验。不带版本参数的 `--sync` 只把 `package.json` 的当前版本补齐到其余副本。
 `src-tauri/Cargo.lock` 里本包的那一行也纳入校验（3.2.2 曾出现 lock 仍写 3.2.1，下一次 `cargo build` 才被改写）。
 
-## 待发布：连接方式切换与 TCP 地址（2026-10-22）
+## 已发布：连接方式切换与 TCP 地址（3.2.4，2026-10-22）
 
-本改动在 `feat/tcp-http-address` 分支（已合并进 `ds-enhanced-mode`，PR #68）与其后续 `feat/switch-and-invite` 分支，尚未打包、未升级版本号：
+本改动在 `feat/tcp-http-address` 分支（已合并进 `ds-enhanced-mode`，PR #68）与后续 `feat/switch-and-invite` 分支（PR #69），
+随 `3.2.4` 发布（`enhanced-v3.2.4`）；Windows 客户端与 APK 需重装本版才生效：
 
 - 标题卡在地址框上方恢复 `WebSocket / TCP` 分段切换（仅原生外壳显示；浏览器没有 TCP 桥，仍固定 WebSocket）。切换后点「应用」保存并立即重连，不再刷新页面（原生桥常驻、按 URL 分流，见 R-009）。
 - TCP 模式接受 `主机:端口`、`tcp://主机:端口`、`http://主机:端口`；`https://` 被拒绝（原生套接字没有 TLS），缺端口也被拒绝（端口 80 是 HTTP 服务，不是帧端点）。保存值统一规范化为 `主机:端口` 写入 `sp.server.address` 与 `sp.native.tcp`。
 - 粘贴的邀请链接若自带 `tcp://`，其传输方式覆盖切换按钮的选择。完整规则见 [NATIVE-RECONSTRUCTION.md](NATIVE-RECONSTRUCTION.md) R-008。
 - 原生外壳的「复制链接」不再分享壳自己的来源：TCP 给 `tcp://主机:端口/?room=`，WebSocket 给服务器网页地址 `http://主机:端口/?room=`；没有服务器地址时提示先填写（R-009）。
+
+## 同步上游 0.4.2 主线（2026-12-13，合并提交 `fbc5600c`）
+
+上游主线已到 `upstream/master @ 8c3c6696`（含 `v0.4.0` / `v0.4.1` / `v0.4.2` 及之后 1 条主题指南提交；核心是第五个版本
+「规程·序列 I」、界面主题与主题包、统一的「下载资源管理」入口、插件 `versions` 字段），同步分支 `sync/upstream-0.4.2`
+已把 15 个冲突文件按「取上游新版 → 回贴增强小改动」合完，细节见 [ENHANCED-CHANGES.md](ENHANCED-CHANGES.md) 第 6 节。
+**本轮未升正式版本**：「版本与分支」表的 `3.3.0` / `0.3.3` 仍是已发布状态，工作树版本号保持 `3.3.0`、
+`release-policy.json` 仍写 `0.3.3`，`node tools/release-policy.mjs` 通过。
+
+增强侧需要注意的四处适配：
+
+- 版本映射：`UPSTREAM_APP_VERSION` 在同步期间**固定为 `'0.4.2'`**（本地仍 `3.3.0`，从 `APP_VERSION` 推导会得 `0.3.3`，
+  把 0.4 插件全判成不兼容）。0.3 插件靠上游 `APP_ALSO_RUNS['0.4'] = ['0.3.9999']` 继续通过。发版 PR 升到 `4.2.0` 后换回推导公式。
+- 标题页：上游 0.4 用 `ResourceManagerButton`（「下载资源管理」：干员语音 / 下载素材 / 导入素材包 / 检查资源）取代了增强侧引用的
+  `AssetDownloadButton` / `AssetImportButton`，两个导出已不存在——按「已被上游取代」只保留上游实现；增强的左右两栏、服务器地址行与
+  原生 WebSocket/TCP 切换、`applyConnection` 解析规则不变。`title-main--reg` 改由 `.title-screen.is-reg-still .title-main` 承接。
+- 规程 / 插件：插件清单新增 `versions` 字段；增强侧的兼容检查默认版本一律走 `UPSTREAM_APP_VERSION`，`server/studio` 模板生成的
+  `app` 区间也取它（0.4 线为 `>=0.4.0 <0.5.0`）。
+- 调配界面：本地配队仍有两个入口（经典视图 `loadout-presets`、卡片视图「更多」`loadout-presets-more`），`loadoutStore.get().entries`
+  仍是 chess 键视图，`sp.pref.loadout` 的 v2 口径未变。
+
+验证（本机非沙箱，同一提交 `fbc5600c`）：
+
+| 项目 | 结果 |
+| --- | --- |
+| 版本 / 原生契约 | `release-policy` 通过（upstream 0.3.3, local 3.3.0, versionCode 36）；`check-native-compat` OK |
+| i18n | `i18n check --all --strict`：四语言各 2827 / 2827 条，100%，0 missing / 0 errors |
+| 守卫 / 静态检查 | `npm run test:guards` 28/28；`npm run lint` 0 error / 154 warning；`typecheck`、`check:imports` 通过 |
+| golden | 全部通过（roster 49 / bonds 46 / fields 22 / matches 21 / standins 10 / diy 143） |
+| 定向测试 | `test/native/*` + `connection` 46/46；主题相关 20/20；15 个核心测试文件 1074 通过 / 1 跳过（无 symlink 权限）/ 1 失败 |
+| 失败项 | `test/plugins/versions.test.js:243` 的 regulation sandbox 用例报 `ERR_ACCESS_DENIED scripts --allow-fs-read`，隔离复测同因，需 CI 四矩阵复核 |
+
+**未完成 / 待验收**
+
+- 完整 `npm run ci` 未跑；发版判据仍是同一提交的 CI 四矩阵（ubuntu / windows × Node 22 / 24）全绿。
+- 未升版本号、未重打 Windows 客户端与 Android APK；桌面 + TCP + 可用 Android 客户端的真机走查尚未进行。
+- 同步 PR 需先经用户确认合并回 `ds-enhanced-mode`；发版 PR 再改 `package.json`、`release-policy.json`（`upstreamMainlineVersion`
+  与 `androidVersionCode`）并把 `UPSTREAM_APP_VERSION` 换回推导公式。
+
+## 同步上游 0.3.3（2026-10-24，合并提交 `be43a420`）
+
+上游 v0.3.3 完整包对应的代码已合入同步分支 `sync/upstream-0.3.3`，15 个冲突文件全部按「取上游新版 → 回贴增强小改动」处理，
+细节见 [ENHANCED-CHANGES.md](ENHANCED-CHANGES.md) 第 6 节。增强侧需要注意的三处适配：
+
+- 上游重写了调配界面的卡片视图，「本地配队」入口从经典视图工具栏迁到卡片视图「更多」弹层内的
+  `data-testid="loadout-presets-more"` 菜单项；经典视图仍用 `loadout-presets`。
+- 上游把 `sp.pref.loadout` 从 v1 平面表改成 v2 按干员存（`{v:2, byChar, ops}`），`test/ui/lineups.test.js` 的
+  存储形状断言随之上移，读取接口 `loadoutStore.get().entries` 仍是 chess 键视图。
+- `server/index.js` 的 TCP 监听块必须在上游 `eventLoop?.start()` 之前启动，失败时整套（network / wss / http）回滚。
+
+验证范围（本机）：eslint 0 error / 145 warning、`tsc --noEmit --checkJs` 通过、`node tools/release-policy.mjs` 通过、
+定向 51 个调配/房间/服务端/版本用例通过（3 个依赖子进程的版本用例在本机 spawn EPERM 未跑）。
+完整测试矩阵以同一提交的 CI 四车道为准。尚未升级版本、未重打客户端与 APK、未做真机走查。
 
 ## 产物与命名
 

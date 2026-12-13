@@ -37,8 +37,10 @@ function setup({ band, mode = 'solo', humans = 1, seed = 41, bands: perPlayer = 
   if (band) ps.bandId = band;
   const at = (r) => { m.round = r; };
   const roundStart = (r, who = ps) => { at(r); m.dispatch(who, 'onRoundStart', { round: r }); };
+  /** The round start, then the prep start (after the round's 机变 phase: the 「进入休整期时」 effects, GitHub #851). */
+  const prepStart = (r, who = ps) => { roundStart(r, who); m.dispatch(who, 'onPrepStart', { round: r }); };
   const prepEnd = (who = ps) => m.dispatch(who, 'onPrepEnd', { round: m.round });
-  return { h, m, ps, at, roundStart, prepEnd };
+  return { h, m, ps, at, roundStart, prepStart, prepEnd };
 }
 const handIds = (ps, kind) => [...ps.hand, ...ps.temp].filter((p) => p && (!kind || p.kind === kind)).map((p) => p.id);
 const plain = (pred = () => true) => Object.values(DATA.chess)
@@ -130,7 +132,7 @@ test('杜遥夜 广交豪杰: the first 2 manual refreshes of a round show ≥ 1
 });
 
 test('梓兰 猎头顾问: every manual refresh copies the highest-tier shop operator into another slot and freezes the copy; R10 寻呼模块', () => {
-  const { m, ps, roundStart } = setup({ band: 'band_orchid', seed: 12 });
+  const { m, ps, prepStart } = setup({ band: 'band_orchid', seed: 12 });
   ps.shop.level = 4;
   for (let i = 0; i < 4; i++) {
     assert.deepEqual(m.handle('p_0', { t: 'g.refresh' }), OK);
@@ -143,9 +145,9 @@ test('梓兰 猎头顾问: every manual refresh copies the highest-tier shop ope
     assert.ok(chess.some((sl) => sl.id === dup && sl.frozen), 'one of them frozen');
     assert.equal(ps.shop.frozen, false);
   }
-  roundStart(9);
+  prepStart(9);
   assert.deepEqual(handIds(ps, 'item'), []);
-  roundStart(10);
+  prepStart(10);
   assert.deepEqual(handIds(ps, 'item'), [A('4_01')]);
   cover('band_orchid');
 });
@@ -163,10 +165,10 @@ test('fixed-round grants: 小贾斯汀 / 昆图斯 / 马克维茨 / 变形者集
     ['band_dusk', 'chess_item_6_02_m', [1]],
   ];
   for (const [band, id, rounds] of CASES) {
-    const { ps, roundStart } = setup({ band, seed: 5 });
+    const { ps, prepStart } = setup({ band, seed: 5 });
     for (let r = 1; r <= 15; r++) {
       const before = handIds(ps).filter((x) => x === id).length;
-      roundStart(r);
+      prepStart(r);
       const got = handIds(ps).filter((x) => x === id).length - before;
       assert.equal(got, rounds.includes(r) ? 1 : 0, `${band} R${r}`);
       ps.hand.fill(null); ps.temp.fill(null);
@@ -176,10 +178,10 @@ test('fixed-round grants: 小贾斯汀 / 昆图斯 / 马克维茨 / 变形者集
 });
 
 test('杜宾 加练！: a 教鞭 every 2 rounds (even rounds)', () => {
-  const { ps, roundStart } = setup({ band: 'band_doberm' });
+  const { ps, prepStart } = setup({ band: 'band_doberm' });
   const got = [];
   for (let r = 1; r <= 8; r++) {
-    roundStart(r);
+    prepStart(r);
     if (handIds(ps, 'item').includes('chess_item_6_03_m')) got.push(r);
     ps.hand.fill(null);
   }
@@ -187,8 +189,8 @@ test('杜宾 加练！: a 教鞭 every 2 rounds (even rounds)', () => {
   cover('band_doberm');
 });
 
-test('老鲤 得闲饮茶: income R1 0, R2 0, R3 15; R3 round start: 1 random tier-II and 1 tier-IV operator', () => {
-  const { m, ps, at, roundStart } = setup({ band: 'band_lmlee', seed: 14 });
+test('老鲤 得闲饮茶: income R1 0, R2 0, R3 15; R3 prep start (进入休整期时, not the round start): 1 random tier-II and 1 tier-IV operator', () => {
+  const { m, ps, at, roundStart, prepStart } = setup({ band: 'band_lmlee', seed: 14 });
   const got = [];
   for (const r of [1, 2, 3, 4]) {
     at(r);
@@ -199,8 +201,10 @@ test('老鲤 得闲饮茶: income R1 0, R2 0, R3 15; R3 round start: 1 random ti
   assert.deepEqual(got, [0, 0, 15, m.gd.income(4)]);
   const grants = spyGrants(ps);
   roundStart(3);
+  assert.deepEqual(grants, [], 'not at the round start (before the R3 机变 phase, GitHub #851)');
+  m.dispatch(ps, 'onPrepStart', { round: 3 });
   assert.deepEqual(grants.map((id) => DATA.chess[id].tier).sort(), [2, 4]);
-  roundStart(4);
+  prepStart(4);
   assert.equal(grants.length, 2);
   cover('band_lmlee');
 });
@@ -230,8 +234,20 @@ test('佩佩 博学多通: upgrading to 2 / 4 / 6 makes the next refresh special
   assert.deepEqual(m.handle('p_0', { t: 'g.levelUp' }), OK);
   assert.equal(ps.shop.level, 2);
   assert.equal(ps.shop.freeRefreshes, 0, 'no free refresh comes with it (community report of 2026-10-06)');
+  // The upgrade grants the charge AND the shop shows it at once: the refresh button's special state is the
+  // waiting charge, not the roll (the roll only happens on the next refresh).
+  assert.equal(ps.shop.specialRefreshCharges, 1, 'the upgrade arms one charge');
+  assert.equal(ps.privateView().shop.specialRefreshArmed, true, 'the button is special from the upgrade itself');
+  assert.equal(ps.shop.specialRefresh, false, 'no roll has happened yet');
   const f0 = ps.funds;
   assert.deepEqual(m.handle('p_0', { t: 'g.refresh' }), OK);
+  assert.equal(ps.shop.specialRefreshCharges, 0, 'the roll spent the charge');
+  assert.equal(ps.privateView().shop.specialRefreshArmed, false, 'so the button is back to normal');
+  assert.equal(ps.shop.specialRefresh, true, 'and that roll carries the special marker');
+  // The private push carries the server's row clock and this roll's one-shot marker too (the canvas shop's slots
+  // panel reads both; the projection is what makes the refresh clip replay at all).
+  assert.equal(ps.privateView().shop.refreshSeq, ps.shop.refreshSeq, 'the private push forwards the row clock');
+  assert.equal(ps.privateView().shop.specialRefresh, ps.shop.specialRefresh, 'and the special marker');
   assert.equal(ps.funds, f0 - m.gd.refreshPrice, 'the usual refresh price');
   const chess = ps.shop.slots.filter((sl) => sl && sl.kind === 'chess');
   assert.ok(chess.length >= 3 && chess.every((sl) => DATA.chess[sl.id].bonds.includes('sargonShip')), 'all 萨尔贡');
@@ -240,6 +256,45 @@ test('佩佩 博学多通: upgrading to 2 / 4 / 6 makes the next refresh special
   assert.deepEqual(m.handle('p_0', { t: 'g.levelUp' }), OK);
   assert.equal(ps.shop.level, 3);
   assert.equal(ps.shop.freeRefreshes, 0, 'level 3 is not in lvlist');
+  cover('band_pepe');
+});
+
+test('佩佩 博学多通: two upgrades armed before one refresh keep the button special for the second charge', () => {
+  const seed = seedWithBond('sargonShip', 2, 2);
+  const { m, ps } = setup({ band: 'band_pepe', seed });
+  // 2 and 4 both arm; a player can reach 4 before spending the level-2 charge (level 3 arms nothing).
+  for (let i = 0; i < 3; i++) {
+    ps.shop.upgradePrice = 0;
+    assert.deepEqual(m.handle('p_0', { t: 'g.levelUp' }), OK);
+  }
+  assert.equal(ps.shop.level, 4);
+  assert.equal(ps.shop.specialRefreshCharges, 2, 'each listed level arms one charge');
+  assert.equal(ps.privateView().shop.specialRefreshArmed, true);
+  assert.deepEqual(m.handle('p_0', { t: 'g.refresh' }), OK);
+  assert.equal(ps.shop.specialRefreshCharges, 1, 'one charge spent');
+  assert.equal(ps.shop.specialRefresh, true, 'this roll is the special one');
+  assert.equal(ps.privateView().shop.refreshSeq, ps.shop.refreshSeq, 'the row clock reaches the private push');
+  assert.equal(ps.privateView().shop.specialRefreshArmed, true, 'the second charge still shows on the button');
+  assert.deepEqual(m.handle('p_0', { t: 'g.refresh' }), OK);
+  assert.equal(ps.shop.specialRefreshCharges, 0, 'the second charge spent');
+  assert.equal(ps.privateView().shop.specialRefreshArmed, false, 'no charge is pending any more');
+  cover('band_pepe');
+});
+
+test('佩佩 博学多通: a garrison charge spent by a roll does not clear the 佩佩 arm', () => {
+  const { m, ps } = setup({ band: 'band_pepe', seed: 42 });
+  ps.shop.upgradePrice = 0;
+  assert.deepEqual(m.handle('p_0', { t: 'g.levelUp' }), OK);
+  assert.equal(ps.shop.specialRefreshCharges, 1, 'the upgrade armed 佩佩\'s charge');
+  // A garrison's queued charge is a different source (shop.bondRefresh): the next roll spends it and marks
+  // that roll special, but it must not touch 佩佩's armed count.
+  ps.shop.bondRefresh = [{ bond: 'sargonShip', count: 1 }];
+  ps.rollShop();
+  assert.equal(ps.shop.bondRefresh, undefined, 'the garrison charge is consumed by the roll');
+  assert.equal(ps.shop.specialRefresh, true, 'and marks this roll special');
+  assert.equal(ps.shop.specialRefreshCharges, 1, '佩佩\'s charge is untouched');
+  assert.equal(ps.counters['band:pepe:special'], 1, 'and no 佩佩 refresh happened');
+  assert.equal(ps.privateView().shop.specialRefreshArmed, true, 'the button stays special for 佩佩');
   cover('band_pepe');
 });
 
@@ -364,6 +419,7 @@ test('鸭爵 “神秘顾客”: from R5, 0–2 ground enemies in the last 40 % 
   const counts = {};
   for (let k = 0; k < 30; k++) {
     m.round = 5;
+    m.seed = 4 + k; // one draw per round from the match seed (GitHub #839): another seed, another draw
     const ev = { input: p0.battleInput({ side: 'L', colOffset: 0 }), kind: 'normal', round: 5, spawns: wave() };
     m.dispatch(p0, 'onBattleStart', ev);
     const dk = ev.spawns.filter((sp) => ducks.includes(sp.enemyKey));
@@ -442,13 +498,13 @@ test('巫恋 替身娃娃: the first sale of a normal operator each round swaps 
 });
 
 test('松桐 九流之缘: at even rounds\' prep start 1 random shop operator is taken for free (its slot empties)', () => {
-  const { ps, roundStart } = setup({ band: 'band_makiri', seed: 8 });
+  const { ps, prepStart } = setup({ band: 'band_makiri', seed: 8 });
   const ids = plain((c) => c.tier === 1).slice(0, 3);
   for (const r of [1, 2, 3, 4]) {
     ps.shop.slots = ids.map(slotOf);
     ps.hand.fill(null);
     const f0 = ps.funds;
-    roundStart(r);
+    prepStart(r);
     const got = handIds(ps, 'chess');
     assert.equal(got.length, r % 2 === 0 ? 1 : 0, `R${r}`);
     assert.equal(ps.shop.slots.filter(Boolean).length, r % 2 === 0 ? 2 : 3);
@@ -495,11 +551,11 @@ test('贾维 团伙行动: every 6 manual refreshes ⇒ a <叙拉古> operator (
 });
 
 test('娜仁图亚 见者有份: even rounds\' prep start — pick 1 of 2 different shop equips for free (any tier [ASSUMED])', () => {
-  const { ps, roundStart } = setup({ band: 'band_narant', seed: 13 });
+  const { ps, prepStart } = setup({ band: 'band_narant', seed: 13 });
   ps.shop.level = 3;
   for (const r of [1, 2, 3, 4]) {
     ps.offers.length = 0;
-    roundStart(r);
+    prepStart(r);
     if (r % 2) { assert.equal(ps.offers.length, 0, `R${r}`); continue; }
     assert.equal(ps.offers.length, 1, `R${r}`);
     const ids = ps.offers[0].slots.map((sl) => sl.id);
@@ -710,6 +766,41 @@ test('Touch 外勤医疗: every player of a match with the band gets 预备干�
   assert.deepEqual(run(['t_n'], { band: null, matchBands: ['band_bldsk', 'band_amedic'] }), [['char_605_cmedic', 10, 2]], 'a teammate holds it');
   assert.deepEqual(run(['t_n'], { band: null }), [], 'nobody holds it');
   cover('band_amedic');
+});
+
+test('外勤医疗: a teammate\'s own 规程 command does not drop the medic, nor does the holder leaving or swapping the command', () => {
+  const medics = (h) => h.b.allyUnits.filter((u) => u.alive && (u.defId === 'char_605_cmedic' || u.defId === 'char_613_acmedc'))
+    .map((u) => [u.ownerId, u.defId, u.tileR, u.tileC]);
+  const seat = (id, bandId, commandEffectId, extra = {}) => ({
+    playerId: id, seat: id === 'p1' ? 0 : 1, side: id === 'p1' ? 'L' : 'R', colOffset: id === 'p1' ? 0 : 8,
+    bonds: {}, playerEffects: [], bandId, commandEffectId, units: [], ...extra,
+  });
+  const coop = makeBattle({
+    stageId: 'act2autochess_m01', autoFinish: false, timeLimit: 5, kind: 'unite',
+    players: [
+      seat('p1', 'band_amedic', 'aceffect_band_61', { contentInfo: { matchBands: ['band_amedic', 'band_amiya'] } }),
+      seat('p2', 'band_amiya', 'aceffect_band_22', { contentInfo: { matchBands: ['band_amiya', 'band_amedic'] } }),
+    ],
+  });
+  coop.step();
+  assert.deepEqual(medics(coop), [
+    ['p1', 'char_605_cmedic', 10, 2],
+    ['p2', 'char_605_cmedic', 10, 10],
+  ]);
+  const retained = makeBattle({
+    stageId: 'act2autochess_m01', autoFinish: false, timeLimit: 5,
+    players: [seat('p2', 'band_amiya', 'aceffect_band_22', {
+      side: 'L', colOffset: 0, contentInfo: { matchBands: ['band_amiya', 'band_amedic'] },
+    })],
+  });
+  retained.step();
+  assert.deepEqual(medics(retained), [['p2', 'char_605_cmedic', 10, 2]], 'grant kept after the holder is gone');
+  const swapped = makeBattle({
+    stageId: 'act2autochess_m01', autoFinish: false, timeLimit: 5,
+    players: [seat('p1', 'band_amedic', 'aceffect_band_22', { contentInfo: { matchBands: ['band_amedic'] } })],
+  });
+  swapped.step();
+  assert.deepEqual(medics(swapped), [['p1', 'char_605_cmedic', 10, 2]], 'bandId still Touch: the command swap does not revoke the grant');
 });
 
 test('外勤医疗: 预备干员-医疗 and Touch keep preplaced targeting order against a flying 守墓石像', () => {

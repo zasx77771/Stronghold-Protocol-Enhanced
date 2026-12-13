@@ -7,9 +7,10 @@ import {
   pullToFront, withDefaults,
 } from '../shared/tier4.js';
 import { hypot } from '../../../detmath.js';
+import { abyssalOf } from '../shared/tier5.js';
 
-const ABYSSAL = new Set(['char_143_ghost', 'char_263_skadi', 'char_474_glady', 'char_4145_ulpia', 'char_1023_ghost2']);
-const isAbyssal = (u) => u?.def?.raw?.groupId === 'abyssal' || ABYSSAL.has(u?.def?.charId ?? u?.def?.raw?.charId);
+/** 深海猎人 (character_table groupId "abyssal"): the list of the loaded data (../shared/tier5.js abyssalOf). */
+export const isAbyssal = (u) => u?.def?.raw?.groupId === 'abyssal' || abyssalOf().has(u?.def?.charId ?? u?.def?.raw?.charId);
 
 export default withDefaults({
   // ===== 歌蕾蒂娅 (hookmaster) S3 缺水的碎漩狂舞 — bind a far target, tornado (r 1.5): slow, 85 % arts pulses + pull,
@@ -93,9 +94,9 @@ export default withDefaults({
             c.dmg.mul *= 1 - num(t0.damage_resistance, 0.25);
           }, { owner: unit });
         } },
-        { install(battle, unit) { // 弱肉强食: ×1.3 against enemies of weight ≤ 3
+        { install(battle, unit) { // 弱肉强食: ATK raised to atk_scale against enemies of weight ≤ 3, before DEF
           battle.on('hit', (c) => {
-            if (c.source === unit && c.dmg.isAttack && c.target.side === 'enemy' && c.target.s.massLevel <= num(t1.value, 3)) c.dmg.mul *= num(t1.atk_scale, 1.3);
+            if (c.source === unit && c.dmg.isAttack && c.target.side === 'enemy' && c.target.s.massLevel <= num(t1.value, 3)) c.dmg.amount *= num(t1.atk_scale, 1.3);
           }, { owner: unit });
         } },
       ],

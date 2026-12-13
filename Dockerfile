@@ -42,6 +42,10 @@ RUN node tools/vendor.mjs \
       node tools/fetch-assets.mjs || echo "WARNING: art download incomplete; the image falls back to placeholder art"; \
     fi \
  && rm -rf .cache
+# Maintainer 2026-10-23 (§35.66): this image is a release. Drop the external-AI / LLM files and write
+# server/release-without-llm so the server ignores those settings. The #673 bots stay. Do not import
+# llmGate.js here (it would load the host before the files are gone) or tools/package.mjs.
+RUN node --input-type=module -e "import { omitLlmFromRelease } from './server/match/llmRelease.js'; omitLlmFromRelease('/app');"
 
 # ---- 3. runtime ---------------------------------------------------------------------------------------
 FROM ${NODE_IMAGE}
@@ -62,6 +66,8 @@ COPY --from=build /app/tools/plugin.mjs ./tools/plugin.mjs
 COPY --from=build /app/test/helpers/battleHarness.js ./test/helpers/battleHarness.js
 COPY --from=build /app/schemas ./schemas
 COPY --from=build /app/docs/PLUGIN*.md /app/docs/plugin-catalog.example.json ./docs/
+# the in-game 更新说明 reads /app/CHANGELOG.md; the licence and notices travel with the image like with the release zips
+COPY CHANGELOG.md LICENSE NOTICE.md THIRD-PARTY-NOTICES.md ./
 # Root-owned templates and author guides remain visible when /app/plugins is a bind mount or named volume.
 COPY --from=build /app/plugin-resources ./plugin-resources
 RUN mkdir -p /app/plugins && chown node:node /app/plugins

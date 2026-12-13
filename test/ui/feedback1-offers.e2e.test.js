@@ -29,6 +29,11 @@ async function soloToPrep(c, bandName) {
   await c.waitFor((s) => s.phase === 'INFO_CHECK', 'briefing', 30000);
   await c.click('.brief__foot .btn--primary', '准备就绪');
   await c.waitFor((s) => s.phase === 'BAND_DRAFT', 'band draft', 30000);
+  // The four-column strategy wall scrolls (DESIGN §35.18); 凯瑟琳 is below its first screen.
+  await c.page.waitForSelector('.dband');
+  await c.page.evaluate((name) => {
+    [...document.querySelectorAll('.dband')].find((el) => el.textContent.includes(name))?.scrollIntoView({ block: 'center' });
+  }, bandName);
   await c.click('.dband', bandName);
   await c.click('.draft-detail__btns .btn--primary', '确认选择');
   await c.waitFor((x) => x.phase === 'PREP' && !x.ready, 'prep', 60000);
@@ -123,7 +128,8 @@ describe('player report #6: 凯瑟琳\'s three free items after a level-up (real
         detail: document.querySelector('.dpanel')?.textContent || '',
       }));
       assert.equal(armed.armed, want, 'the tapped card is armed');
-      assert.match(armed.strip || '', /确认选择/);
+      // every shop card's first tap says 确认购买, free reward cards too, as in the official client (§37.369, PR #1016)
+      assert.match(armed.strip || '', /确认购买/);
       assert.ok(armed.detail.includes(want), 'the detail card shows the item');
       await c.shot('armed');
       await c.click('.shopbar__reward .scard.is-armed');
