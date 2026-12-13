@@ -8,17 +8,17 @@
 
 | 项目 | 当前值 |
 | --- | --- |
-| 上游基线 | `0.3.3`（`upstream/master` @ `f07b8965`，本版由同步合并提交引入） |
-| 增强版版本 | `3.3.0`（已发布；按映射上游 `0.3.3` → `3.3.0`。映射规则：上游 `0.M.N` → 增强版 `M.N.<增强修订>`） |
+| 上游基线 | `0.4.2`（`upstream/master` @ `8c3c6696`，由同步合并提交 `fbc5600c` 引入，PR #77） |
+| 增强版版本 | `4.2.0`（发版 PR `release/4.2.0`；按映射上游 `0.4.2` → `4.2.0`，修订号 `R=0`；Android `versionCode 37`。映射规则：上游 `0.M.N` → 增强版 `M.N.<增强修订>`） |
 | 版本事实来源 | `package.json`、`release-policy.json`（`upstreamMainlineVersion` / `androidVersionCode`） |
 | 集成分支 | `ds-enhanced-mode` |
-| 已发布标签 | `enhanced-v3.3.0`（在 `enhanced-v3.2.4`、`enhanced-v3.2.3`、`enhanced-v3.2.2` 之后） |
-| GitHub Release | `Stronghold Protocol Enhanced 3.3.0`：同步上游 0.3.3（房间与调配界面重写，回贴全部增强改动）（内容见 `CHANGELOG.md`） |
+| 已发布标签 | `enhanced-v3.3.0`；本版 `enhanced-v4.2.0` 待发版 PR 合并后打在合并提交上（在 `enhanced-v3.3.0`、`enhanced-v3.2.4`、`enhanced-v3.2.3`、`enhanced-v3.2.2` 之后） |
+| GitHub Release | `Stronghold Protocol Enhanced 4.2.0`：同步上游 0.4.2 主线 + 标题画面 / 大厅读取剪贴板（内容见 `CHANGELOG.md`；尚未创建） |
 
 版本校验：`node tools/release-policy.mjs` 必须输出
-`Release policy valid: upstream 0.3.3, local 3.3.0, Android versionCode 36.`
+`Release policy valid: upstream 0.4.2, local 4.2.0, Android versionCode 37.`
 
-版本写入：`node tools/release-policy.mjs --sync 3.3.0 [--code 37]` 从一处写入 `package.json`、`package-lock.json`、
+版本写入：`node tools/release-policy.mjs --sync 4.2.0 --code 37` 从一处写入 `package.json`、`package-lock.json`、
 `shared/constants.js`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`、
 `android/app/build.gradle` 的 `versionName` 与 `release-policy.json` 的 `androidVersionCode`（不给 `--code` 时不动
 versionCode），写完后按上面同一套规则复校验。不带版本参数的 `--sync` 只把 `package.json` 的当前版本补齐到其余副本。
@@ -34,43 +34,57 @@ versionCode），写完后按上面同一套规则复校验。不带版本参数
 - 粘贴的邀请链接若自带 `tcp://`，其传输方式覆盖切换按钮的选择。完整规则见 [NATIVE-RECONSTRUCTION.md](NATIVE-RECONSTRUCTION.md) R-008。
 - 原生外壳的「复制链接」不再分享壳自己的来源：TCP 给 `tcp://主机:端口/?room=`，WebSocket 给服务器网页地址 `http://主机:端口/?room=`；没有服务器地址时提示先填写（R-009）。
 
-## 同步上游 0.4.2 主线（2026-12-13，合并提交 `fbc5600c`）
+## 4.2.0：同步上游 0.4.2 主线（2026-12-13，合并提交 `fbc5600c`）
 
 上游主线已到 `upstream/master @ 8c3c6696`（含 `v0.4.0` / `v0.4.1` / `v0.4.2` 及之后 1 条主题指南提交；核心是第五个版本
-「规程·序列 I」、界面主题与主题包、统一的「下载资源管理」入口、插件 `versions` 字段），同步分支 `sync/upstream-0.4.2`
-已把 15 个冲突文件按「取上游新版 → 回贴增强小改动」合完，细节见 [ENHANCED-CHANGES.md](ENHANCED-CHANGES.md) 第 6 节。
-**本轮未升正式版本**：「版本与分支」表的 `3.3.0` / `0.3.3` 仍是已发布状态，工作树版本号保持 `3.3.0`、
-`release-policy.json` 仍写 `0.3.3`，`node tools/release-policy.mjs` 通过。
+「规程·序列 I」、官方界面主题与可露希尔主题导入包、统一的「下载资源管理」入口、插件 `versions` 字段），同步分支
+`sync/upstream-0.4.2` 已把 15 个冲突文件按「取上游新版 → 回贴增强小改动」合完（PR #77），细节见
+[ENHANCED-CHANGES.md](ENHANCED-CHANGES.md) 第 6 节。本版由发版 PR `release/4.2.0` 升正式版本到 `4.2.0`：
+`release-policy.json` 的 `upstreamMainlineVersion` = `0.4.2`、`androidVersionCode` = `37`，七处版本号、README 徽章与
+`CHANGELOG.md` 一并更新。
 
 增强侧需要注意的四处适配：
 
-- 版本映射：`UPSTREAM_APP_VERSION` 在同步期间**固定为 `'0.4.2'`**（本地仍 `3.3.0`，从 `APP_VERSION` 推导会得 `0.3.3`，
-  把 0.4 插件全判成不兼容）。0.3 插件靠上游 `APP_ALSO_RUNS['0.4'] = ['0.3.9999']` 继续通过。发版 PR 升到 `4.2.0` 后换回推导公式。
+- 版本映射：`UPSTREAM_APP_VERSION` 已还原为公式推导（`0.` + `APP_VERSION` 的 `M.N`，`4.2.0 → 0.4.2`）。同步期间它曾固定为
+  `'0.4.2'`，因为当时工作树还自称 `3.3.0`、推导会得 `0.3.3` 把 0.4 插件全判成不兼容。现在 0.4 插件由这个版本号判定，
+  0.3 插件靠上游 `APP_ALSO_RUNS['0.4'] = ['0.3.9999']` 继续通过。
 - 标题页：上游 0.4 用 `ResourceManagerButton`（「下载资源管理」：干员语音 / 下载素材 / 导入素材包 / 检查资源）取代了增强侧引用的
   `AssetDownloadButton` / `AssetImportButton`，两个导出已不存在——按「已被上游取代」只保留上游实现；增强的左右两栏、服务器地址行与
   原生 WebSocket/TCP 切换、`applyConnection` 解析规则不变。`title-main--reg` 改由 `.title-screen.is-reg-still .title-main` 承接。
 - 规程 / 插件：插件清单新增 `versions` 字段；增强侧的兼容检查默认版本一律走 `UPSTREAM_APP_VERSION`，`server/studio` 模板生成的
-  `app` 区间也取它（0.4 线为 `>=0.4.0 <0.5.0`）。
+  `app` 区间也取它（0.4 线为 `>=0.4.0 <0.5.0`）。`tools/local-extract/extract.py` 的皮肤插件 `app` 区间同样改取上游应用版本，
+  不再写增强版号。
 - 调配界面：本地配队仍有两个入口（经典视图 `loadout-presets`、卡片视图「更多」`loadout-presets-more`），`loadoutStore.get().entries`
   仍是 chess 键视图，`sp.pref.loadout` 的 v2 口径未变。
 
-验证（本机非沙箱，同一提交 `fbc5600c`）：
+本版另含两项非同步改动：标题画面与大厅一键读取剪贴板填入服务器地址与同盟密钥（PR #73，Windows Tauri / Android 原生桥 /
+浏览器 Clipboard API）；域名承载 WebSocket/TCP 的排查口径与合并 / 发版 CI 判据分离（PR #72，见
+[RELEASE-POLICY.md](RELEASE-POLICY.md)）。Android 沿用 `3.2.4` / `3.3.0` 的签名证书（`C2:26:E6:…:0B:6A`），从 `3.2.4` / `3.3.0`
+可直接覆盖升级，从 `3.2.3` 及更早的旧签名版本升级需先卸载重装。
+
+验证（同步提交 `fbc5600c`，本机非沙箱）：
 
 | 项目 | 结果 |
 | --- | --- |
-| 版本 / 原生契约 | `release-policy` 通过（upstream 0.3.3, local 3.3.0, versionCode 36）；`check-native-compat` OK |
+| 版本 / 原生契约 | `release-policy` 通过（同步当时 upstream 0.3.3, local 3.3.0, versionCode 36）；`check-native-compat` OK |
 | i18n | `i18n check --all --strict`：四语言各 2827 / 2827 条，100%，0 missing / 0 errors |
 | 守卫 / 静态检查 | `npm run test:guards` 28/28；`npm run lint` 0 error / 154 warning；`typecheck`、`check:imports` 通过 |
 | golden | 全部通过（roster 49 / bonds 46 / fields 22 / matches 21 / standins 10 / diy 143） |
 | 定向测试 | `test/native/*` + `connection` 46/46；主题相关 20/20；15 个核心测试文件 1074 通过 / 1 跳过（无 symlink 权限）/ 1 失败 |
-| 失败项 | `test/plugins/versions.test.js:243` 的 regulation sandbox 用例报 `ERR_ACCESS_DENIED scripts --allow-fs-read`，隔离复测同因，需 CI 四矩阵复核 |
+| 失败项 | `test/plugins/versions.test.js:243` 的 regulation sandbox 用例报 `ERR_ACCESS_DENIED scripts --allow-fs-read`，隔离复测同因，需 CI 复核 |
+
+发版 PR `release/4.2.0` 的本机自检：`node tools/release-policy.mjs --mainline` 通过（upstream 0.4.2 / local 4.2.0 /
+versionCode 37）、`node tools/check-native-compat.mjs` OK、`test/version.test.js` 与 `test/docs-consistency.test.js` 通过
+（`versionCode` 单调性用例要读 `git` 标签，沙箱里子进程被拒而跳过；上一标签 `enhanced-v3.3.0` 的 `androidVersionCode`
+是 36，本版 37 递增）。
 
 **未完成 / 待验收**
 
-- 完整 `npm run ci` 未跑；发版判据仍是同一提交的 CI 四矩阵（ubuntu / windows × Node 22 / 24）全绿。
-- 未升版本号、未重打 Windows 客户端与 Android APK；桌面 + TCP + 可用 Android 客户端的真机走查尚未进行。
-- 同步 PR 需先经用户确认合并回 `ds-enhanced-mode`；发版 PR 再改 `package.json`、`release-policy.json`（`upstreamMainlineVersion`
-  与 `androidVersionCode`）并把 `UPSTREAM_APP_VERSION` 换回推导公式。
+- 发版判据是同一提交的 CI `test`（ubuntu / windows × node 22 × 片 0–3）、`node24` 守卫、`tooling`、`golden` 与
+  `local-extract` 全绿（口径见 [CI.md](CI.md)）；完整 `npm run ci` 本机未跑。
+- 未重打 Windows 客户端与 Android APK；产物大小与 SHA-256 留待打包后写入 Release 说明与本地入账，本文件不预填。
+- 桌面 + TCP + 可用 Android 客户端的真机走查尚未进行。
+- 发版 PR 需经用户确认合并回 `ds-enhanced-mode`，再在合并提交上打 `enhanced-v4.2.0` 标签并创建 Release。
 
 ## 同步上游 0.3.3（2026-10-24，合并提交 `be43a420`）
 
